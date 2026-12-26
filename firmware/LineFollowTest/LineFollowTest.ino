@@ -1,15 +1,19 @@
-// RoboPath - LINE FOLLOWING TEST ONLY (no ToF, gripper, OLED or encoders)
-// ESP32-S3 DevKitC-1, 7x analog IR, TB6612FNG.
+// RoboPath - LINE FOLLOWING TEST ONLY (no ToF, gripper or encoders)
+// ESP32-S3 DevKitC-1, 7x analog IR, TB6612FNG, SSD1306 OLED (live IR bars).
+// Library needed: "Adafruit SSD1306" (installs Adafruit GFX and BusIO too).
 //
 // Tuner:  Wi-Fi "RoboPath-Tuner" / 12345678  ->  http://192.168.4.1
 // Button: press = start (after 1 s) / stop.  Hold during reset = Wi-Fi OFF.
 //
-// Core 1: sensors + PID + motors (200 Hz).   Core 0: Wi-Fi + web page.
+// Core 1: sensors + PID + motors (200 Hz).   Core 0: Wi-Fi + web page + OLED.
 
 #include <Arduino.h>
 #include <WiFi.h>
 #include <WebServer.h>
 #include <Preferences.h>
+#include <Wire.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
 #include <math.h>
 #include "web_page.h"
 
@@ -18,6 +22,7 @@ const uint8_t IR_PIN[7] = {1, 2, 4, 5, 6, 7, 8};
 const uint8_t PWMA = 38, AIN1 = 39, AIN2 = 45;  // left
 const uint8_t PWMB = 42, BIN1 = 40, BIN2 = 41;  // right
 const uint8_t BTN = 10, RGB_PIN = 48;
+const uint8_t I2C_SDA = 11, I2C_SCL = 12, OLED_ADDR = 0x3C;
 
 const char *AP_SSID = "RoboPath-Tuner";
 const char *AP_PASS = "12345678";
@@ -473,6 +478,82 @@ void controlTask(void *) {
   }
 }
 
+// ---------------------------------------------------------------- OLED (core 0)
+// Calibrated: bars and numbers show blackness 0-99, triangle = line position.
+// Not calibrated: they show the filtered ADC reading scaled to 0-99.
+Adafruit_SSD1306 oled(128, 64, &Wire, -1, 400000, 400000);
+
+bool oledPresent() {
+  Wire.beginTransmission(OLED_ADDR);
+  return Wire.endTransmission() == 0;
+}
+
+void drawOled() {
+  const int TOP = 10, H = 36;  // bar area
+  bool cal = calOk;
+  float sum = 0, wsum = 0;
+
+  oled.clearDisplay();
+  oled.setTextSize(1);
+  oled.setTextColor(SSD1306_WHITE);
+  oled.setCursor(0, 0);
+  oled.print(STATE_NAME[state]);
+
+  for (int i = 0; i < 7; i++) {
+    int x = 1 + i * 18;
+    int v = cal ? normV[i] : filtV[i] * 1000 / 4095;
+    bool on = cal && v > lineThr;
+    if (cal && v >= noiseF) { sum += v; wsum += (float)v * (i - 3); }
+
+    int h = constrain(v * (H - 2) / 1000, 0, H - 2);
+    oled.drawRect(x, TOP, 16, H, SSD1306_WHITE);
+    oled.fillRect(x + 1, TOP + H - 1 - h, 14, h, SSD1306_WHITE);
+
+    // number under the bar, inverted when the sensor sees black
+    if (on) oled.fillRect(x, 54, 16, 10, SSD1306_WHITE);
+    oled.setTextColor(on ? SSD1306_BLACK : SSD1306_WHITE);
+    int pct = constrain(v / 10, 0, 99);
+    oled.setCursor(x + (pct > 9 ? 2 : 5), 56);
+    oled.print(pct);
+  }
+
+  oled.setTextColor(SSD1306_WHITE);
+  oled.setCursor(92, 0);
+  if (!cal) {
+    oled.print("NO CAL");
+  } else if (sum > 0) {
+    float pos = wsum / sum;
+    oled.printf("%+.2f", pos);
+    int cx = 9 + lroundf((pos + 3) * 18);
+    oled.fillTriangle(cx, 47, cx - 4, 52, cx + 4, 52, SSD1306_WHITE);
+  } else {
+    oled.print("NoLine");
+  }
+  oled.display();
+}
+
+void oledTask(void *) {
+  Wire.begin(I2C_SDA, I2C_SCL, 400000);
+  bool ready = false;
+  for (;;) {
+    if (!oledPresent()) {  // missing or unplugged: robot still works, keep retrying
+      ready = false;
+      vTaskDelay(pdMS_TO_TICKS(1000));
+      continue;
+    }
+    if (!ready) {
+      if (!oled.begin(SSD1306_SWITCHCAPVCC, OLED_ADDR, false, false)) {
+        Serial.println("OLED: out of memory");
+        vTaskDelete(NULL);
+      }
+      oled.setTextWrap(false);
+      ready = true;
+    }
+    drawOled();
+    vTaskDelay(pdMS_TO_TICKS(80));  // about 10 frames per second
+  }
+}
+
 // ---------------------------------------------------------------- web server (core 0)
 WebServer server(80);
 
@@ -578,6 +659,7 @@ void setup() {
   if (!calOk) msg = "Calibrate first";
 
   xTaskCreatePinnedToCore(controlTask, "control", 6144, NULL, 5, NULL, 1);
+  xTaskCreatePinnedToCore(oledTask, "oled", 4096, NULL, 1, NULL, 0);
   if (wifiOff) Serial.println("Button held at boot: Wi-Fi OFF");
   else xTaskCreatePinnedToCore(webTask, "web", 8192, NULL, 1, NULL, 0);
 }

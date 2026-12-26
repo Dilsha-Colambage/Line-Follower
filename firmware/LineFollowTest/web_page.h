@@ -1,0 +1,182 @@
+#pragma once
+#include <Arduino.h>
+
+// Tuning page, served by the ESP32 at http://192.168.4.1 (works with no internet).
+const char PAGE[] PROGMEM = R"HTML(<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Line Follow Tuner</title>
+<style>
+:root{--bg:#f3f4f1;--card:#fff;--ink:#1b1f1d;--mut:#5e6863;--line:#d5dad6;--acc:#0b6e5b;--bad:#b3261e}
+@media(prefers-color-scheme:dark){:root{--bg:#141816;--card:#1e2421;--ink:#e9eeeb;--mut:#9caaa3;--line:#37413c;--acc:#4fc3a8;--bad:#ff8a80}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.4 system-ui,sans-serif}
+header{position:sticky;top:0;z-index:2;background:var(--card);border-bottom:1px solid var(--line);padding:10px 14px}
+.in{max-width:1000px;margin:auto}
+.top{display:flex;gap:8px;align-items:center}
+.stat{flex:1;min-width:0}
+#st{font-weight:700}
+#msg{color:var(--mut);font-size:13px}
+button{font:inherit;font-weight:600;min-height:44px;padding:0 14px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer}
+button:focus-visible,input:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+#go{background:#0b6e5b;color:#fff;border-color:#0b6e5b}
+#stop{background:#b3261e;color:#fff;border-color:#b3261e;min-width:84px}
+main{max-width:1000px;margin:auto;padding:14px;display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(300px,1fr))}
+section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;min-width:0}
+h2{font-size:16px;margin:0 0 10px}
+.wide{grid-column:1/-1}
+.bars{display:grid;grid-template-columns:repeat(7,1fr);gap:6px;text-align:center;font-size:12px;font-variant-numeric:tabular-nums}
+.tube{height:90px;border:1px solid var(--line);border-radius:5px;position:relative;overflow:hidden}
+.fill{position:absolute;left:0;right:0;bottom:0;background:var(--mut)}
+.on .fill{background:var(--acc)}
+.badS{color:var(--bad);font-weight:700}
+.mut{color:var(--mut)}
+canvas{width:100%;height:130px;display:block;margin-top:12px;border:1px solid var(--line);border-radius:5px}
+.nums{display:flex;flex-wrap:wrap;gap:4px 18px;margin-top:8px;font-size:13px;font-variant-numeric:tabular-nums}
+.row{display:grid;grid-template-columns:1fr 84px;gap:2px 10px;align-items:center;padding:6px 0}
+.row input[type=range]{grid-column:1/-1;width:100%;accent-color:var(--acc);height:26px;margin:0}
+input[type=number]{font:inherit;width:100%;padding:6px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink)}
+input[type=checkbox]{width:24px;height:24px;justify-self:end;accent-color:var(--acc)}
+.btns{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+</style>
+</head>
+<body>
+<header><div class="in top">
+  <div class="stat"><div id="st">Connecting</div><div id="msg" role="status"></div></div>
+  <button id="go">Start</button><button id="stop">STOP</button>
+</div></header>
+<main id="main">
+<section class="wide">
+  <h2>Sensors</h2>
+  <div class="bars" id="bars"></div>
+  <canvas id="cv" aria-label="Line position over the last 10 seconds"></canvas>
+  <div class="mut" style="font-size:12px">Line position, last 10 s. Top = line at robot's right, bottom = left.</div>
+  <div class="nums"><span>Position <b id="pos">-</b></span><span>Left PWM <b id="l">-</b></span><span>Right PWM <b id="r">-</b></span><span>Loop work <b id="us">-</b> of 5.0 ms</span></div>
+  <div class="btns">
+    <button data-c="cal">Calibrate (6 s)</button>
+    <button data-c="testL">Test left wheel</button>
+    <button data-c="testR">Test right wheel</button>
+    <button data-c="save">Save settings</button>
+    <button data-c="defaults">Load defaults</button>
+  </div>
+  <div id="note" class="mut" role="status" style="margin-top:8px;min-height:21px">Changes apply immediately. Press Save settings to keep them after power off.</div>
+</section>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+let thr=450,trace=[];
+const note=(t,bad)=>{$('note').textContent=t;$('note').className=bad?'badS':'mut'};
+
+async function req(url,post){
+  const c=new AbortController(),t=setTimeout(()=>c.abort(),2000);
+  try{
+    const r=await fetch(url,{method:post?'POST':'GET',signal:c.signal,cache:'no-store'});
+    const b=await r.text();
+    if(!r.ok)throw new Error(b);
+    return b;
+  }catch(e){throw e.name==='AbortError'||e instanceof TypeError?new Error('No reply from robot'):e}
+  finally{clearTimeout(t)}
+}
+
+for(let i=0;i<7;i++){
+  const d=document.createElement('div');
+  d.innerHTML='<div class="nm">'+(i==0?'L':i==6?'R':i+1)+'</div><div class="tube"><div class="fill"></div></div><b class="n">-</b><div class="mut f">-</div><div class="mut w">-</div>';
+  $('bars').append(d);
+}
+$('bars').insertAdjacentHTML('afterend','<div class="mut" style="font-size:12px;margin-top:4px">Under each bar: blackness 0-1000, filtered ADC, raw ADC.</div>');
+
+function addParam(p,sec){
+  const row=document.createElement('div');row.className='row';
+  const id='p_'+p.k,sw=p.mn==0&&p.mx==1&&p.st==1;
+  const lab=document.createElement('label');lab.htmlFor=id;lab.textContent=p.l;
+  const num=document.createElement('input');num.id=id;
+  row.append(lab,num);
+  let rng,last=p.v;
+  const show=v=>{last=v;if(sw)num.checked=v>0.5;else{num.value=v;rng.value=v}if(p.k=='lineThr')thr=v};
+  const send=async v=>{
+    try{
+      show(parseFloat(await req('/set?k='+p.k+'&v='+encodeURIComponent(v),1)));
+      note(p.l+' set. Not saved yet.');
+    }catch(e){show(last);note(p.l+' not changed: '+e.message,1)}
+  };
+  if(sw){num.type='checkbox';num.onchange=()=>send(num.checked?1:0)}
+  else{
+    num.type='number';num.inputMode='decimal';
+    rng=document.createElement('input');rng.type='range';rng.setAttribute('aria-label',p.l);
+    for(const e of[num,rng]){e.min=p.mn;e.max=p.mx;e.step=p.st}
+    num.step='any';
+    rng.oninput=()=>num.value=rng.value;
+    rng.onchange=()=>send(rng.value);
+    num.onchange=()=>send(num.value);
+    row.append(rng);
+  }
+  show(p.v);sec.append(row);
+}
+
+async function loadParams(){
+  const ps=JSON.parse(await req('/params'));
+  document.querySelectorAll('.grp').forEach(e=>e.remove());
+  const secs={};
+  for(const p of ps){
+    if(!secs[p.g]){
+      const s=secs[p.g]=document.createElement('section');s.className='grp';
+      const h=document.createElement('h2');h.textContent=p.g;s.append(h);$('main').append(s);
+    }
+    addParam(p,secs[p.g]);
+  }
+}
+
+async function cmd(c){
+  try{
+    const t=await req('/cmd?c='+c,1);
+    if(c=='save'||c=='defaults')note(t);
+    if(c=='defaults')await loadParams();
+  }catch(e){note(e.message,1)}
+}
+document.querySelectorAll('[data-c]').forEach(b=>b.onclick=()=>cmd(b.dataset.c));
+$('go').onclick=()=>cmd('start');
+$('stop').onclick=()=>cmd('stop');
+
+function draw(){
+  const c=$('cv'),k=devicePixelRatio||1,w=c.clientWidth,h=c.clientHeight;
+  if(c.width!=Math.round(w*k)||c.height!=Math.round(h*k)){c.width=Math.round(w*k);c.height=Math.round(h*k)}
+  const g=c.getContext('2d'),css=getComputedStyle(document.documentElement);
+  g.setTransform(k,0,0,k,0,0);g.clearRect(0,0,w,h);
+  g.strokeStyle=css.getPropertyValue('--line');g.lineWidth=1;
+  g.beginPath();g.moveTo(0,h/2);g.lineTo(w,h/2);g.stroke();
+  const now=performance.now();
+  while(trace.length&&now-trace[0][0]>10000)trace.shift();
+  g.strokeStyle=css.getPropertyValue('--acc');g.lineWidth=2;g.beginPath();
+  trace.forEach(([t,p],i)=>{const x=w-(now-t)/10000*w,y=h/2-p/3*(h/2-6);i?g.lineTo(x,y):g.moveTo(x,y)});
+  g.stroke();
+}
+
+async function poll(){
+  try{
+    const d=JSON.parse(await req('/data'));
+    if(!document.querySelector('.grp'))await loadParams();
+    $('st').textContent=d.st;$('msg').textContent=d.msg;
+    $('pos').textContent=d.pos.toFixed(2);$('l').textContent=d.l;$('r').textContent=d.r;
+    $('us').textContent=(d.us/1000).toFixed(1);
+    [...$('bars').children].forEach((e,i)=>{
+      e.classList.toggle('on',d.norm[i]>thr);
+      e.querySelector('.fill').style.height=d.norm[i]/10+'%';
+      e.querySelector('.n').textContent=d.cal?d.norm[i]:'-';
+      e.querySelector('.f').textContent=d.filt[i];
+      e.querySelector('.w').textContent=d.raw[i];
+    });
+    if(d.bad){
+      const b=[];for(let i=0;i<7;i++)if(d.bad>>i&1)b.push('IR'+(i+1));
+      $('msg').textContent+=' ('+b.join(', ')+')';
+    }
+    if(d.st=='RUNNING'||d.st=='SEARCHING')trace.push([performance.now(),d.pos]);
+    draw();
+  }catch(e){$('st').textContent='DISCONNECTED';$('msg').textContent=e.message}
+  setTimeout(poll,100);
+}
+poll();
+</script>
+</body>
+</html>)HTML";

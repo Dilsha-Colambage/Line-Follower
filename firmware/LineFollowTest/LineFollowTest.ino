@@ -28,6 +28,7 @@ const char *AP_SSID = "RoboPath-Tuner";
 const char *AP_PASS = "12345678";
 const uint32_t PERIOD_MS = 5;   // control loop: 200 Hz
 const uint32_t CAL_MS = 6000;
+const uint32_t T_CHECK_MS = 60; // line must continue this long after a branch to be a T
 const int MIN_CAL_RANGE = 250;  // ADC counts needed between white and black
 
 // ---------------------------------------------------------------- tunable values
@@ -35,7 +36,7 @@ const int MIN_CAL_RANGE = 250;  // ADC counts needed between white and black
 float kp, ki, kd, dAlpha;
 float baseSpd, maxSpd, minPwm, slow, turnSpd, lTrim, rTrim, invL, invR;
 float emaA, overN, median, noiseF, lineThr, blackHi, irFlip;
-float wideN, latchMs, lostMs, sqStop, sqMs;
+float wideN, latchMs, lostMs, tBack, sqStop, sqMs;
 
 struct Param {
   const char *key, *group, *label;
@@ -70,6 +71,7 @@ Param P[] = {
   {"wideN",   "Track", "Corner = this many black",        &wideN,   5,    4,   7,    1},
   {"latchMs", "Track", "Remember corner (ms)",            &latchMs, 400,  50,  1500, 10},
   {"lostMs",  "Track", "Stop if line lost (ms)",          &lostMs,  1800, 200, 5000, 50},
+  {"tBack",   "Track", "After turning back, take side branch", &tBack, 1, 0, 1,  1},
   {"sqStop",  "Track", "Stop on black square",            &sqStop,  1,    0,   1,    1},
   {"sqMs",    "Track", "Black square time (ms)",          &sqMs,    300,  50,  1500, 10},
 };
@@ -234,6 +236,12 @@ bool pidFresh = true;
 int8_t latchSide = 0, searchDir = 0;
 uint32_t latchAt, searchAt, stateAt, brakeAt, blackSince, lineSince;
 bool sqArmed = false, braking = false;
+bool deadEnd = false;      // this search began at the end of a line, not at a corner
+bool turnedBack = false;   // turned round at a line end: take the next side branch
+bool intoBranch = false;   // this search is a turn into a side branch
+bool mustLeave = false;    // ... and the old line is still under the middle sensors
+int8_t branchSide = 0;     // possible T-junction being checked
+uint32_t branchAt;
 int newMin[7], newMax[7];
 
 void led(uint8_t r, uint8_t g, uint8_t b) {
@@ -271,8 +279,31 @@ void resetPid() {
   pidFresh = true;
 }
 
+// Turn on the spot until the middle sensors find a line. dir: -1 left, 1 right.
+void startSearch(int dir, const char *why) {
+  searchDir = dir;
+  latchSide = 0;
+  branchSide = 0;
+  mustLeave = intoBranch = false;
+  blackSince = lineSince = 0;
+  searchAt = millis();
+  msg = why;
+  setState(SEARCH);
+  drive(searchDir * turnSpd, -searchDir * turnSpd);
+}
+
+// Remember where the line turns off. The first side seen wins until it expires:
+// past the tip of a sharp corner the sensors can briefly suggest the other side.
+void rememberSide(int side, uint32_t now) {
+  if (latchSide != 0 && latchSide != side && now - latchAt < latchMs) return;
+  latchSide = side;
+  latchAt = now;
+}
+
 void beginRun() {
   resetPid();
+  deadEnd = turnedBack = mustLeave = intoBranch = false;
+  branchSide = 0;
   latchSide = 0;
   linePos = 0;
   blackSince = lineSince = 0;
@@ -286,17 +317,20 @@ void followLine(float dt) {
   uint32_t now = millis();
   bool on[7];
   int count = 0;
-  float sum = 0, wsum = 0;
   for (int i = 0; i < 7; i++) {
-    int v = normV[i];
-    on[i] = v > lineThr;
+    on[i] = normV[i] > lineThr;
     count += on[i];
-    if (v >= noiseF) { sum += v; wsum += (float)v * (i - 3); }
   }
 
   // --- turning to find the line again (90 degree corners end up here)
   if (state == SEARCH) {
-    if (on[2] || on[3] || on[4]) {
+    if (mustLeave && !on[3] && !on[3 + searchDir]) mustLeave = false;
+    // Turning into a branch, the old line slides out on the far side: ignore it there.
+    bool nearSide = on[3] || on[3 + searchDir], farSide = on[3 - searchDir];
+    if (!mustLeave && (nearSide || (farSide && !intoBranch))) {
+      if (deadEnd) turnedBack = true;
+      deadEnd = intoBranch = false;
+      linePos = 0;  // the old position belongs to the line we left
       resetPid();
       msg = "Following line";
       setState(RUN);
@@ -312,13 +346,8 @@ void followLine(float dt) {
   // --- no black anywhere: turn towards the corner we just passed
   if (count == 0) {
     bool fresh = latchSide != 0 && now - latchAt < latchMs;
-    searchDir = fresh ? latchSide : (linePos < 0 ? -1 : 1);
-    latchSide = 0;
-    blackSince = lineSince = 0;
-    searchAt = now;
-    msg = "Searching for line";
-    setState(SEARCH);
-    drive(searchDir * turnSpd, -searchDir * turnSpd);
+    deadEnd = !fresh && fabsf(linePos) < 1.0f;
+    startSearch(fresh ? latchSide : (linePos < 0 ? -1 : 1), "Searching for line");
     return;
   }
 
@@ -337,9 +366,15 @@ void followLine(float dt) {
 
   // --- wide black on one side: corner or T-junction. Go straight and remember
   //     the side. A T continues straight; a corner loses the line, then pivots.
-  if (count >= (int)lroundf(wideN) && on[3] && on[0] != on[6]) {
-    latchSide = on[0] ? -1 : 1;
-    latchAt = now;
+  //     Widely spaced sensors may show only four black, so black all the way from
+  //     the middle to one edge also counts.
+  bool toLeft = on[3] && on[2] && on[1] && on[0];
+  bool toRight = on[3] && on[4] && on[5] && on[6];
+  if (on[0] != on[6] && (toLeft || toRight || (count >= (int)lroundf(wideN) && on[3]))) {
+    rememberSide(on[0] ? -1 : 1, now);
+    // just after a turn the line crosses the sensors at an angle: not a branch
+    bool steady = lineSince && now - lineSince > 300;
+    if (turnedBack && tBack > 0.5f && steady) { branchSide = on[0] ? -1 : 1; branchAt = now; }
     resetPid();
     drive(baseSpd, baseSpd);
     return;
@@ -349,7 +384,44 @@ void followLine(float dt) {
   if (!lineSince) lineSince = now;
   if (now - lineSince > 300) sqArmed = true;
 
+  // --- two lines side by side (sharp corner or fork): follow the one nearest to
+  //     the last position and remember the side of the other. Averaging them would
+  //     steer into the gap and lose track of which way the corner goes.
+  int first = 0, last = 6, groups = 0;
+  float bestD = 99, mid = 0, other = 0;
+  for (int i = 0; i < 7; i++) {
+    if (!on[i]) continue;
+    int j = i;
+    while (j < 6 && on[j + 1]) j++;
+    float c = (i + j) * 0.5f - 3, d = fabsf(c - linePos);
+    groups++;
+    if (d < bestD) { other = mid; bestD = d; mid = c; first = i; last = j; }
+    else other = c;
+    i = j;
+  }
+  if (groups > 1) rememberSide(other < mid ? -1 : 1, now);
+  else { first = 0; last = 6; }
+
+  float sum = 0, wsum = 0;
+  for (int i = max(0, first - 1); i <= min(6, last + 1); i++) {
+    int v = normV[i];
+    if (v >= noiseF) { sum += v; wsum += (float)v * (i - 3); }
+  }
   if (sum > 0) linePos = wsum / sum;
+
+  // --- turned back earlier and the line carries on straight past a side branch:
+  //     it is a T-junction, so turn into the branch (a corner would lose the line)
+  if (branchSide != 0 && now - branchAt > T_CHECK_MS) {
+    int side = branchSide;
+    branchSide = 0;
+    if (groups == 1 && on[3] && fabsf(linePos) < 1.2f) {
+      turnedBack = false;
+      deadEnd = false;
+      startSearch(side, "Taking side branch");
+      mustLeave = intoBranch = true;
+      return;
+    }
+  }
   float e = linePos;
   if (pidFresh) { prevErr = e; pidFresh = false; }
 

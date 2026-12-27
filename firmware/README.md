@@ -19,8 +19,8 @@ Libraries: `ESP32Encoder`, `Adafruit VL53L0X`, `Adafruit SSD1306`. Flash through
 ### How it works
 
 1. A PID on the line position sets the turn rate. A second loop holds each wheel's speed using the encoders.
-2. When the black is wider than a line, the robot creeps forward and measures distances. That tells a corner, side branch, T, crossroad and square apart.
-3. Junctions are stored in a map. It takes an untried exit first (straight, left, right). If there is none, it drives back to the nearest junction that has one.
+2. When the black is wider than a line, it may be a junction, a corner or just a tight curve. The robot creeps on to find the centre, puts its axle there and turns round once. The sensors sweep a 12.5 cm circle, and every exit shows up as a black band at its own angle. A long black patch is a square instead.
+3. Two exits = a bend, one = a line end, three or more = a junction. Junctions are stored in a map. It takes an untried exit first (straight, left, right). If there is none, it drives back to the nearest junction that has one. Before using a new exit it backs up 6 cm to check that the line really connects.
 4. Box: front ToF sees it, arm down, jaws open, drive up to it, grip, lift, then creep forward to confirm the black square that the box was hiding.
 5. Drop: on the next square that is not the start or the pickup square, reverse a little, arm down, open, reverse, stop.
 
@@ -32,7 +32,7 @@ Join Wi-Fi `RoboPath-Tuner` (12345678) and open http://192.168.4.1. Lift the whe
 
 1. **Test left / right wheel**: each must roll forward. If not, use "Reverse left/right motor".
 2. **Encoder: start**, roll the robot exactly 1 m forward by hand, **Encoder: 1 m done**. This also fixes a reversed encoder. Do not skip it: the map needs it.
-3. **Drive 1 m**: measure it. **Turn 5 times**: it must end facing the same way. If it turned too far, lower "Wheel spacing"; if too little, raise it.
+3. **Drive 1 m**: measure it. **Turn 5 times**: it must end facing the same way. If it turned too far, lower "Wheel spacing"; if too little, raise it. (Small errors are also corrected during the first junction checks.)
 4. **Calibrate** the IR sensors (same method as LineFollowTest; its saved calibration is reused).
 5. **Save settings**, put the robot on the start square facing the line, and press Start.
 

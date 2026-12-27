@@ -17,14 +17,14 @@ struct Param {
 };
 
 Param P[] = {
-  {"kp",      "Line PID", "Kp (steering strength)",           &kp,      9,    0,   30,   0.1},
+  {"kp",      "Line PID", "Kp (steering strength)",           &kp,      13.5,    0,   30,   0.1},
   {"ki",      "Line PID", "Ki",                               &ki,      0,    0,   20,   0.1},
   {"kd",      "Line PID", "Kd",                               &kd,      0.1,  0,   2,    0.01},
-  {"baseSpd", "Line PID", "Line speed (mm/s)",                &baseSpd, 220,  50,  500,  5},
-  {"slow",    "Line PID", "Slow down on curves",              &slow,    0.5,  0,   0.9,  0.05},
+  {"baseSpd", "Line PID", "Line speed (mm/s)",                &baseSpd, 275,  50,  500,  5},
+  {"slow",    "Line PID", "Slow down on curves",              &slow,    0.45,  0,   0.9,  0.05},
   {"creepSpd","Line PID", "Creep speed at junctions (mm/s)",  &creepSpd, 80,  30,  200,  5},
-  {"turnSpd", "Line PID", "Wheel speed in turns (mm/s)",      &turnSpd, 120,  40,  300,  5},
-  {"accel",   "Line PID", "Acceleration (mm/s2)",             &accel,   1000, 200, 4000, 50},
+  {"turnSpd", "Line PID", "Wheel speed in turns (mm/s)",      &turnSpd, 95,  40,  300,  5},
+  {"accel",   "Line PID", "Acceleration (mm/s2)",             &accel,   750, 200, 4000, 50},
 
   {"emaA",    "Sensor filter", "EMA alpha (lower = smoother)", &emaA,   0.5,  0.05, 1,   0.05},
   {"overN",   "Sensor filter", "Oversampling (reads)",        &overN,   4,    1,   8,    1},
@@ -32,7 +32,7 @@ Param P[] = {
   {"noiseF",  "Sensor filter", "Ignore below (0-1000)",       &noiseF,  150,  0,   500,  10},
   {"lineThr", "Sensor filter", "Black threshold (0-1000)",    &lineThr, 450,  100, 900,  10},
   {"blackHi", "Sensor filter", "Black gives higher ADC",      &blackHi, 1,    0,   1,    1},
-  {"irFlip",  "Sensor filter", "IR1 is on the right",         &irFlip,  0,    0,   1,    1},
+  {"irFlip",  "Sensor filter", "IR1 is on the right",         &irFlip,  1,    0,   1,    1},
 
   {"wKp",     "Wheel speed", "Wheel Kp",                      &wKp,     0.25, 0,   2,    0.01},
   {"wKi",     "Wheel speed", "Wheel Ki",                      &wKi,     2.5,  0,   20,   0.1},
@@ -42,9 +42,9 @@ Param P[] = {
   {"invL",    "Wheel speed", "Reverse left motor",            &invL,    0,    0,   1,    1},
   {"invR",    "Wheel speed", "Reverse right motor",           &invR,    0,    0,   1,    1},
 
-  {"tpmL",    "Robot size", "Left encoder counts per metre",  &tpmL,    10363, 500, 100000, 1},
-  {"tpmR",    "Robot size", "Right encoder counts per metre", &tpmR,    10363, 500, 100000, 1},
-  {"encInvL", "Robot size", "Reverse left encoder",           &encInvL, 0,    0,   1,    1},
+  {"tpmL",    "Robot size", "Left encoder counts per metre",  &tpmL,    10171, 500, 100000, 1},
+  {"tpmR",    "Robot size", "Right encoder counts per metre", &tpmR,    10153, 500, 100000, 1},
+  {"encInvL", "Robot size", "Reverse left encoder",           &encInvL, 1,    0,   1,    1},
   {"encInvR", "Robot size", "Reverse right encoder",          &encInvR, 0,    0,   1,    1},
   {"track",   "Robot size", "Wheel spacing (mm)",             &track,   115,  80,  160,  0.1},
   {"irAxle",  "Robot size", "IR to wheel axle (mm)",          &irAxle,  125,  50,  200,  1},
@@ -52,11 +52,11 @@ Param P[] = {
   {"snap90",  "Robot size", "Correct heading to 90 deg lines", &snap90, 1,    0,   1,    1},
 
   {"sqMm",    "Track", "Square = black for this long (mm)",   &sqMm,    50,   35,  120,  1},
-  {"gapMm",   "Track", "Longest gap to cross (mm)",           &gapMm,   80,   10,  110,  5},
-  {"mergeMm", "Track", "Same junction if within (mm)",        &mergeMm, 80,   20,  200,  5},
+  {"gapMm",   "Track", "Longest gap to cross (mm)",           &gapMm,   50,   10,  110,  5},
+  {"mergeMm", "Track", "Same junction if within (mm)",        &mergeMm, 50,   20,  200,  5},
 
-  {"pickTof", "Pick and place", "Box seen: front ToF below (mm)", &pickTof, 200, 40, 500, 5},
-  {"grabTof", "Pick and place", "ToF when box is in the jaws (mm)", &grabTof, 60, 0, 300, 1},
+  {"pickTof", "Pick and place", "Box seen: front ToF below (mm)", &pickTof, 60, 40, 500, 5},
+  {"grabTof", "Pick and place", "ToF when box is in the jaws (mm)", &grabTof, 17, 0, 300, 1},
   {"confMm",  "Pick and place", "Look for square within (mm)", &confMm, 130,  60,  250,  5},
   {"needSq",  "Pick and place", "Stop if no square under box", &needSq, 1,    0,   1,    1},
   {"dropBack","Pick and place", "Reverse before lowering (mm)", &dropBack, 75, -50, 200, 1},

@@ -15,18 +15,22 @@ struct Arena {
   vector<Seg> lines;
   Pt box, drop;
   float half = 35;  // half size of the squares
+  Pt start = {0, 0};  // centre of the start square; the robot starts on it
+  float startHalf = 75;
+  bool noBox = false;  // explore only: passes if the map ends up with the right points
   float dropAng = 0;  // drop square lies along its line
   void path(vector<Pt> p) { for (size_t i = 1; i < p.size(); i++) lines.push_back({p[i-1].x, p[i-1].y, p[i].x, p[i].y}); }
 };
-// The robot starts at (0,0) facing +x.
+// The robot starts on the start square facing +x.
 static bool inSq(Pt c, float h, float x, float y, float a = 0) {
   float dx = x - c.x, dy = y - c.y;
   if (a) { float t = dx * cosf(a) + dy * sinf(a); dy = dy * cosf(a) - dx * sinf(a); dx = t; }
   return fabsf(dx) < h && fabsf(dy) < h;
 }
 static bool black(const Arena &a, float x, float y) {
-  if (inSq({0, 0}, 75, x, y) || inSq(a.box, a.half, x, y) || inSq(a.drop, a.half, x, y, a.dropAng)) return true;
+  if (inSq(a.start, a.startHalf, x, y) || inSq(a.box, a.half, x, y) || inSq(a.drop, a.half, x, y, a.dropAng)) return true;
   for (auto &s : a.lines) {
+    if (x < fminf(s.x1, s.x2) - 15 || x > fmaxf(s.x1, s.x2) + 15 || y < fminf(s.y1, s.y2) - 15 || y > fmaxf(s.y1, s.y2) + 15) continue;
     float dx = s.x2 - s.x1, dy = s.y2 - s.y1, l = dx * dx + dy * dy;
     float t = l > 0 ? clampF(((x - s.x1) * dx + (y - s.y1) * dy) / l, 0, 1) : 0;
     if (hypotf(x - s.x1 - t * dx, y - s.y1 - t * dy) < 15) return true;
@@ -45,6 +49,28 @@ static Arena official(float m) {  // PDF figure; m = -1 mirrors it
   a.box = {600, -m * 2635}; a.drop = {-50, -m * 2685};
   return a;
 }
+// The team's own test track, measured from the photo of 27 Dec 2026 (1.15 mm per pixel).
+static Arena homeTrack() {
+  Arena a; a.name = "home track";
+  auto at = [](float px, float py) { return Pt{(1520 - py) * 1.15f, (450 - px) * 1.15f}; };
+  auto arc = [&](float cx, float cy, float r, float from, float to) {
+    vector<Pt> p;
+    for (int i = 0; i <= 30; i++) { float t = (from + (to - from) * i / 30) * DEG; p.push_back(at(cx + r * cosf(t), cy - r * sinf(t))); }
+    a.path(p);
+  };
+  a.path({at(450, 1520), at(450, 923)});
+  arc(450, 815, 108, 0, 360);                                     // roundabout
+  a.path({at(450, 707), at(450, 382)});
+  arc(547, 382, 97, 180, 0);                                      // U-bend
+  a.path({at(644, 382), at(644, 755)});
+  arc(739, 755, 95, 180, 270);
+  a.path({at(739, 850), at(895, 850), at(1180, 1090), at(1125, 510), at(1440, 510)});  // sharp corner
+  a.path({at(1272, 510), at(1340, 1460)});
+  a.path({at(1182, 1272), at(1530, 1272)});
+  a.start = at(450, 1637); a.startHalf = 135;
+  a.box = at(1478, 510); a.drop = at(1568, 1272); a.half = 50;
+  return a;
+}
 static vector<Arena> arenas() {
   vector<Arena> v = {official(1), official(-1)};
   Arena big = official(1); big.name = "10 cm squares"; big.half = 50; v.push_back(big);
@@ -58,6 +84,8 @@ static vector<Arena> arenas() {
     a.path({{1100,600},{600,600}}); a.box = {1100, 935}; a.drop = {565, 600}; v.push_back(a); }
   { Arena a; a.name = "sharp corner, slanted branch"; a.path({{0,0},{900,0},{500,400},{500,1100}});
     a.path({{500,750},{900,1000}}); a.box = {500, 1135}; a.drop = {930, 1019}; a.dropAng = atan2f(250, 400); v.push_back(a); }
+  v.push_back(homeTrack());
+  { Arena a = homeTrack(); a.name = "home track, no box"; a.noBox = true; v.push_back(a); }
   return v;
 }
 
@@ -69,18 +97,21 @@ static Result run(const Arena &a, unsigned seed, bool verbose) {
   mt19937 rng(seed);
   auto rnd = [&](float s) { return normal_distribution<float>(0, s)(rng); };
   for (auto &p : P) *p.v = p.def;
-  const float TOF = 90, JAW = 185;  // from the axle; box is 70 mm, so it is gripped at ToF 60
-  float X = rnd(5), Y = rnd(4), T = rnd(2 * DEG), vl = 0, vr = 0, fracL = 0, fracR = 0;
+  const float JAW = 185, TOF = JAW - 35 - grabTof;  // from the axle; the box is 70 mm
+  float X = a.start.x + rnd(5), Y = a.start.y + rnd(4), T = rnd(2 * DEG), vl = 0, vr = 0, fracL = 0, fracR = 0;
   float gainL = 1 + rnd(0.05f), gainR = 1 + rnd(0.05f), sizeL = 1 + rnd(0.004f * hard), sizeR = 1 + rnd(0.004f * hard), trk = 115 + rnd(0.8f);
   float ema[7] = {0}, tof = -1;
   bool held = false, wasOpen = false;
-  Pt box = a.box;
+  Pt box = a.noBox ? Pt{99999, 0} : a.box;
   WheelPI pl, pr;
   b.thBias = 0;
+  b.trackFix = 1;
+  b.scanFixes = 0;
   b.begin();
-  Mode last = M_IDLE; const char *lastMsg = "";
+  Mode last = M_IDLE; int lastN = 1; const char *lastMsg = "";
   uint32_t ms = 0;
-  for (; ms < 400000; ms += 5) {
+  const uint32_t limit = a.noBox ? 500000 : 300000;
+  for (; ms < limit; ms += 5) {
     int norm[7];
     for (int i = 0; i < 7; i++) {
       float lat = (3 - i) * 15.0f, sum = 0;
@@ -97,7 +128,7 @@ static Result run(const Arena &a, unsigned seed, bool verbose) {
     if (fresh) {
       float dx = box.x - X, dy = box.y - Y;
       float f = dx * cosf(T) + dy * sinf(T), l = -dx * sinf(T) + dy * cosf(T);
-      tof = held ? 60 : f > 0 && fabsf(l) < 35 + 0.1f * f && f < 1000 ? f - 35 - TOF + rnd(4) : -1;
+      tof = held ? grabTof : f > 0 && fabsf(l) < 35 + 0.1f * f && f < 1000 ? f - 35 - TOF + rnd(4) : -1;
     }
     // true wheel travel this step, then what the encoders report
     float dl = vl * 0.005f, dr = vr * 0.005f;
@@ -113,6 +144,8 @@ static Result run(const Arena &a, unsigned seed, bool verbose) {
              X, Y, wrapA(T) / DEG, b.x - X, b.y - Y, wrapA(b.th - T) / DEG, b.curNode, b.nNodes);
       last = b.mode; lastMsg = b.msg;
     }
+    if (verbose && b.lastWidth) { printf("           exit width %.0f at %.0f deg\n", b.lastWidth, wrapA(T) / DEG); b.lastWidth = 0; }
+    if (verbose && b.nNodes != lastN) { lastN = b.nNodes; printf("  %6.1fs  NEW POINT %d (%.0f,%.0f), robot x%.0f y%.0f th%.0f, map error x%.0f y%.0f th%.1f, driven %.0f\n", ms / 1000.0, lastN - 1, b.node[lastN-1].x, b.node[lastN-1].y, X, Y, wrapA(T) / DEG, b.x - X, b.y - Y, wrapA(b.th - T) / DEG, b.sinceFix); }
     float ul = pl.update(b.v - b.w * track / 2, ml, 0.005f), ur = pr.update(b.v + b.w * track / 2, mr, 0.005f);
     auto motor = [](float &sp, float u, float g) {
       float goal = fabsf(u) < 25 ? 0 : (fabsf(u) - 25) * 2.9f * g * (u > 0 ? 1 : -1);
@@ -127,22 +160,37 @@ static Result run(const Arena &a, unsigned seed, bool verbose) {
     wasOpen = b.jawOpen;
     if (b.mode == M_IDLE) break;
   }
+  if (verbose)
+    for (int i = 0; i < b.nNodes; i++) {
+      printf("  point %d type %d at %5.0f,%5.0f exits:", i, b.node[i].type, b.node[i].x, b.node[i].y);
+      for (int j = 0; j < b.node[i].n; j++) printf("  %.0f->%d", b.node[i].e[j].dir / DEG, b.node[i].e[j].to);
+      printf("\n");
+    }
+  if (a.noBox) {  // everything found exactly once, nothing left untried, no endless new points
+    int kinds[5] = {0}, open = 0;
+    for (int i = 0; i < b.nNodes; i++) { kinds[b.node[i].type]++; open += b.untried(i) >= 0; }
+    bool good = b.mode != M_IDLE && !open && kinds[N_START] == 1 && kinds[N_END] == 2 && kinds[N_SQUARE] == 2 &&
+                kinds[N_JUNCTION] >= 4 && kinds[N_JUNCTION] <= 9;
+    return {good, to_string(kinds[1]) + " junctions, " + to_string(kinds[2]) + " ends, " + to_string(kinds[3]) + " squares, " +
+                  to_string(open) + " open, " + b.msg, ms / 1000.0f, 0};
+  }
   float err = hypotf(box.x - a.drop.x, box.y - a.drop.y);
   bool ok = b.finished && err < 25;
-  return {ok, ms >= 400000 ? "time out" : b.msg, ms / 1000.0f, err};
+  return {ok, ms >= limit ? "time out" : b.msg, ms / 1000.0f, err};
 }
 
 // Usage: sim            all arenas, 100 seeds each
 //        sim 3          arena 3 only
 //        sim 3 17       arena 3, seed 17, with a step by step log
 //        sim 3 0 2      arena 3 with wheel size errors twice as large
+//        sim 3 0 1 20   arena 3 with 20 seeds only
 int main(int argc, char **argv) {
   int only = argc > 1 ? atoi(argv[1]) : -1, seed = argc > 2 ? atoi(argv[2]) : 0, bad = 0;
   if (argc > 3) hard = atof(argv[3]);
   auto list = arenas();
   for (int n = 0; n < (int)list.size(); n++) {
     if (only >= 0 && n != only) continue;
-    int ok = 0, seeds = seed ? 1 : 100;
+    int ok = 0, seeds = seed ? 1 : argc > 4 ? atoi(argv[4]) : 100;
     float t = 0, worst = 0;
     string why;
     for (int i = 0; i < seeds; i++) {

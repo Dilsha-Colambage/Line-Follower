@@ -86,10 +86,19 @@ static vector<Arena> arenas() {
     a.path({{500,750},{900,1000}}); a.box = {500, 1135}; a.drop = {930, 1019}; a.dropAng = atan2f(250, 400); v.push_back(a); }
   v.push_back(homeTrack());
   { Arena a = homeTrack(); a.name = "home track, no box"; a.noBox = true; v.push_back(a); }
+  // The drop square at different distances (mm) from the crossroad, as in the video of 27 Dec 2026.
+  for (int gap : {140, 155, 170, 185, 200, 220}) {
+    Arena a; a.name = "square " + to_string(gap) + " mm from cross";
+    a.path({{0,0},{700,0}}); a.path({{500,-400},{500,400}});
+    a.half = 50; a.drop = {500.0f + gap + 50, 0}; a.box = {500, 435};
+    a.path({{700,0},{a.drop.x,0}});
+    v.push_back(a);
+  }
   return v;
 }
 
 static Brain b;
+static float shift = 0;  // map error in mm put in sideways when leaving a square
 static float hard = 1;  // multiplies wheel size errors
 struct Result { bool ok; string why; float t, err; };
 
@@ -100,15 +109,19 @@ static Result run(const Arena &a, unsigned seed, bool verbose) {
   const float JAW = 185, TOF = JAW - 35 - grabTof;  // from the axle; the box is 70 mm
   float X = a.start.x + rnd(5), Y = a.start.y + rnd(4), T = rnd(2 * DEG), vl = 0, vr = 0, fracL = 0, fracR = 0;
   float gainL = 1 + rnd(0.05f), gainR = 1 + rnd(0.05f), sizeL = 1 + rnd(0.004f * hard), sizeR = 1 + rnd(0.004f * hard), trk = 115 + rnd(0.8f);
+  // the casters push the robot a little while it turns; the encoders cannot see that (mm per radian)
+  float slipF = rnd(1.5f * hard), slipL = rnd(1.5f * hard);
   float ema[7] = {0}, tof = -1;
   bool held = false, wasOpen = false;
   Pt box = a.noBox ? Pt{99999, 0} : a.box;
   WheelPI pl, pr;
   b.thBias = 0;
   b.trackFix = 1;
+  b.uTurnDir = seed % 2 ? 1 : -1;  // turn back to the left or to the right
   b.scanFixes = 0;
   b.begin();
-  Mode last = M_IDLE; int lastN = 1; const char *lastMsg = "";
+  Mode last = M_IDLE, prevMode = M_IDLE; int lastN = 1;
+  bool wrongLine = false; const char *lastMsg = "";
   uint32_t ms = 0;
   const uint32_t limit = a.noBox ? 500000 : 300000;
   for (; ms < limit; ms += 5) {
@@ -134,6 +147,8 @@ static Result run(const Arena &a, unsigned seed, bool verbose) {
     float dl = vl * 0.005f, dr = vr * 0.005f;
     float dsT = (dl + dr) / 2, dT = (dr - dl) / trk;
     X += dsT * cosf(T + dT / 2); Y += dsT * sinf(T + dT / 2); T += dT;
+    float sf = slipF * fabsf(dT), sl = slipL * fabsf(dT);
+    X += sf * cosf(T) - sl * sinf(T); Y += sf * sinf(T) + sl * cosf(T);
     fracL += dl * sizeL * 10.363f; fracR += dr * sizeR * 10.363f;
     float cl = truncf(fracL), cr = truncf(fracR); fracL -= cl; fracR -= cr;
     float ml = cl / 10.363f, mr = cr / 10.363f;
@@ -144,6 +159,15 @@ static Result run(const Arena &a, unsigned seed, bool verbose) {
              X, Y, wrapA(T) / DEG, b.x - X, b.y - Y, wrapA(b.th - T) / DEG, b.curNode, b.nNodes);
       last = b.mode; lastMsg = b.msg;
     }
+    // leaving a square, the robot must head back along its line, not up a neighbouring one
+    if (b.mode == M_FOLLOW && prevMode == M_TURN && b.curNode > 0 && Brain::isSquare(b.node[b.curNode].type) &&
+        fabsf(wrapA(b.th - b.node[b.curNode].e[b.curExit].dir)) > 25 * DEG) wrongLine = true;
+    if (b.mode == M_TURN && prevMode != M_TURN && b.curNode > 0 && Brain::isSquare(b.node[b.curNode].type)) {
+      float e = seed % 4 < 2 ? shift : -shift;
+      b.x -= e * sinf(b.th);
+      b.y += e * cosf(b.th);
+    }
+    prevMode = b.mode;
     if (verbose && b.lastWidth) { printf("           exit width %.0f at %.0f deg\n", b.lastWidth, wrapA(T) / DEG); b.lastWidth = 0; }
     if (verbose && b.nNodes != lastN) { lastN = b.nNodes; printf("  %6.1fs  NEW POINT %d (%.0f,%.0f), robot x%.0f y%.0f th%.0f, map error x%.0f y%.0f th%.1f, driven %.0f\n", ms / 1000.0, lastN - 1, b.node[lastN-1].x, b.node[lastN-1].y, X, Y, wrapA(T) / DEG, b.x - X, b.y - Y, wrapA(b.th - T) / DEG, b.sinceFix); }
     float ul = pl.update(b.v - b.w * track / 2, ml, 0.005f), ur = pr.update(b.v + b.w * track / 2, mr, 0.005f);
@@ -175,8 +199,9 @@ static Result run(const Arena &a, unsigned seed, bool verbose) {
                   to_string(open) + " open, " + b.msg, ms / 1000.0f, 0};
   }
   float err = hypotf(box.x - a.drop.x, box.y - a.drop.y);
-  bool ok = b.finished && err < 25;
-  return {ok, ms >= limit ? "time out" : b.msg, ms / 1000.0f, err};
+  bool lost = wrongLine;
+  bool ok = b.finished && err < 25 && !lost;
+  return {ok, lost ? "TOOK THE WRONG LINE" : ms >= limit ? "time out" : b.msg, ms / 1000.0f, err};
 }
 
 // Usage: sim            all arenas, 100 seeds each
@@ -184,9 +209,11 @@ static Result run(const Arena &a, unsigned seed, bool verbose) {
 //        sim 3 17       arena 3, seed 17, with a step by step log
 //        sim 3 0 2      arena 3 with wheel size errors twice as large
 //        sim 3 0 1 20   arena 3 with 20 seeds only
+//        sim 3 0 1 20 15  the same, with a 15 mm map error put in at every square
 int main(int argc, char **argv) {
   int only = argc > 1 ? atoi(argv[1]) : -1, seed = argc > 2 ? atoi(argv[2]) : 0, bad = 0;
   if (argc > 3) hard = atof(argv[3]);
+  if (argc > 5) shift = atof(argv[5]);
   auto list = arenas();
   for (int n = 0; n < (int)list.size(); n++) {
     if (only >= 0 && n != only) continue;

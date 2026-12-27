@@ -49,7 +49,8 @@ struct Node {
   uint8_t n;
   Exit e[6];
 };
-struct Trail { int16_t x, y, th10; uint8_t mask, flags; };  // th10 = 0.1 degrees
+// th10 = 0.1 degrees. flags: 1 = carrying the box, 2 = turning on the spot
+struct Trail { int16_t x, y, th10; uint8_t mask, flags; };
 
 const int MAX_NODES = 60;
 const int MAX_TRAIL = 3000;  // one point per cm: 30 m
@@ -301,8 +302,8 @@ struct Brain {
     if (k.e[e].used < 250) k.e[e].used++;
     curExit = e;
     float d = wrapA(k.e[e].dir - arrTh);
-    // squares are not scanned, so the way back is only known roughly
-    turnTo(k.e[e].dir, isSquare(k.type) ? 35 : 15, fabsf(d) < 30 * DEG ? "Straight on"
+    // Keep this tight: near a square, another line can be only 45 degrees away from ours.
+    turnTo(k.e[e].dir, isSquare(k.type) ? 12 : 15, fabsf(d) < 30 * DEG ? "Straight on"
            : fabsf(d) > 150 * DEG ? "Turning back" : d > 0 ? "Turning left" : "Turning right");
   }
 
@@ -316,6 +317,8 @@ struct Brain {
     trailAtWide = nTrail - 1;
     jx = node[t].x;
     jy = node[t].y;
+    backKnown = true;  // we come from the square
+    backHint = atan2f(node[curNode].y - jy, node[curNode].x - jx);
     enter(M_ADVANCE);
     msg = "Known junction close by";
   }
@@ -358,8 +361,10 @@ struct Brain {
   float sqRun = 0, wideFrom = 0, wideTo = 0, lastMid = 0, lastPos = 0, midPos = 0, clearD = 0, lostRun = 0;
   float jx = 0, jy = 0;
   bool looked = false;  // already looked again from a known junction close by
+  bool backKnown = false;
+  float backHint = 0;
   void startCreep() {
-    looked = false;
+    looked = backKnown = false;
     enter(M_CREEP);
     sqRun = wideFrom = wideTo = lastMid = clearD = lostRun = 0;
     midPos = clampF(linePos, -20, 20);
@@ -457,8 +462,10 @@ struct Brain {
 
   // Direction from the junction to the line we came along, from the recorded trail.
   float cameFrom() const {
+    if (backKnown) return backHint;
     for (int i = trailAtWide; i >= 0 && i > trailAtWide - 60; i--) {
       const Trail &t = trail[i];
+      if (t.flags & 2) continue;  // while turning, the sensors sweep over other lines too
       int m = 0;
       float sum = 0;
       for (int k = 0; k < 7; k++) if (t.mask >> k & 1) { m++; sum += (3 - k) * irPitch; }
@@ -514,13 +521,16 @@ struct Brain {
 
   // ---- pick and place
   int seen = 0;
-  float boxDist = 0, forward = 0;
+  float boxDist = 0, forward = 0, tofSum = 0;
+  int tofN = 0;
 
   void pick() {
     switch (step) {
       case 0:  // stand still and measure
         set(0, 0);
-        if (waited(300)) {
+        if (!waited(150)) tofSum = tofN = 0;
+        if (waited(500)) {
+          if (tofN) boxDist = tofSum / tofN;  // the mean is much steadier than one reading
           if (boxDist > pickTof + 40) { seen = 0; follow("Nothing there: going on"); return; }
           forward = boxDist - grabTof;
           armDown = true;
@@ -604,7 +614,7 @@ struct Brain {
     uint8_t m = 0;
     for (int i = 0; i < 7; i++) m |= on[i] << i;
     trail[nTrail] = {(int16_t)lroundf(clampF(x, -32000, 32000)), (int16_t)lroundf(clampF(y, -32000, 32000)),
-                     (int16_t)lroundf(th / DEG * 10), m, (uint8_t)(carrying ? 1 : 0)};
+                     (int16_t)lroundf(th / DEG * 10), m, (uint8_t)((carrying ? 1 : 0) | (mode == M_TURN || mode == M_SCAN || mode == M_RECOVER ? 2 : 0))};
     nTrail = nTrail + 1;
   }
 
@@ -628,6 +638,7 @@ struct Brain {
       if (front > 0) boxDist = front;
       seen = front > 0 && front < pickTof ? seen + 1 : 0;
       if (front <= 0) boxDist = 9999;
+      else { tofSum += front; tofN++; }
     }
 
     switch (mode) {
@@ -703,6 +714,10 @@ struct Brain {
           float d = wrapA(turnDirTo - th);
           turnDir = d > 0 ? 1 : -1;
           turnGoal = fabsf(d);
+          if (uTurnDir && turnGoal > 165 * DEG) {  // the simulator tests both ways round
+            if (uTurnDir != turnDir) turnGoal = 2 * PI_F - turnGoal;
+            turnDir = uTurnDir;
+          }
           step = 1;
         }
         float rem = turnGoal - turnDir * turned;  // goes negative after passing the exit
@@ -731,6 +746,7 @@ struct Brain {
         if (lostD > 3) { follow("Following line"); break; }
         if (s > gapMm && !count) {  // look around where the line stopped
           comeTh = th;
+          looked = backKnown = false;
           trailAtWide = nTrail - 1;
           goToPoint(-20, clampF(linePos, -20, 20));
         }
@@ -760,6 +776,6 @@ struct Brain {
     v += clampF(wantV - v, -1.5f * dv, dv);
     w += clampF(wantW - w, -dw, dw);
   }
-  int turnDir = 1, recoverDir = 0;
+  int turnDir = 1, recoverDir = 0, uTurnDir = 0;
   float turnGoal = 0;
 };

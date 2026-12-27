@@ -316,8 +316,10 @@ void handleRequests(uint8_t &testSide) {
       else brain.armDown = reqGrip == 4;
     }
   }
-  reqStart = reqCal = false;
-  reqTest = reqGrip = 0;
+  reqStart = false;
+  reqCal = false;
+  reqTest = 0;
+  reqGrip = 0;
 }
 
 void controlTask(void *) {

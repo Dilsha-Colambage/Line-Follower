@@ -3,7 +3,7 @@
 - `RoboPath/` is the main sketch: line following, junction map, pick and place, live map page. The maze and ramp stages are not written yet.
 - `LineFollowTest/` is the earlier line-following test sketch, kept as a reference.
 
-Both need an ESP32-S3 with **Arduino core 3.x**.
+Both need an ESP32-S3 with **Arduino core 3.x or newer**. For PlatformIO, open the repository folder: `platformio.ini` builds `RoboPath/` with core 4.0 and fetches the libraries.
 
 ## RoboPath sketch
 

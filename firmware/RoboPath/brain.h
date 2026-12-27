@@ -182,6 +182,15 @@ struct Brain {
   }
   static bool isSquare(NodeType t) { return t == N_SQUARE || t == N_BOX || t == N_START; }
 
+  // Squares and line ends have one way in. If that is known and we came another way,
+  // this is a different place, however close it looks on the map.
+  bool reachable(int i) const {
+    int from = node[i].e[0].to;
+    if (from < 0 || curNode < 0) return true;
+    if (from == curNode) return node[curNode].e[curExit].to == i || node[curNode].e[curExit].to < 0;
+    return hypotf(node[from].x - node[curNode].x, node[from].y - node[curNode].y) < 130;  // same junction stored twice
+  }
+
   // Known node at (nx, ny) with the same exits, or -1.
   int findNode(NodeType type, float nx, float ny, float back, const float *dirs, int nd) const {
     int idx = -1;
@@ -189,6 +198,7 @@ struct Brain {
     float best = isSquare(type) ? 150 : mergeMm + fminf(0.06f * sinceFix, 150);
     for (int i = 0; i < nNodes; i++) {
       const Node &k = node[i];
+      if (type != N_JUNCTION && !reachable(i)) continue;
       if (isSquare(type) ? !isSquare(k.type) : k.type != type) continue;
       float d = hypotf(k.x - nx, k.y - ny);
       if (curNode >= 0 && node[curNode].e[curExit].to == i && d < 300) d *= 0.4f;  // we expect this one
@@ -403,9 +413,10 @@ struct Brain {
   }
 
   // ---- look around: one full turn with the axle on the junction
-  static const int MAX_SEEN = 8;
+  static const int MAX_SEEN = 12;
   float seenAt[MAX_SEEN], scanTh = 0, scanFrom = 0, blackFrom = 0, trackFix = 1;
-  int nSeen = 0, scanFixes = 0;
+  int nSeen = 0;
+  bool turnKnown = false;  // the last look around measured its own slip
   bool wasOn = false;
   float lastWidth = 0;  // for the simulator's log
   void scan() {
@@ -426,37 +437,29 @@ struct Brain {
       if (width > 3 && width < 34) seenAt[nSeen++] = (turned + blackFrom) / 2;
     }
     wasOn = b;
-    float end = 2 * PI_F + scanFrom;
-    // The first exit seen again must be exactly one turn later: that measures the real wheel spacing.
-    if (scanFixes < 3 && nSeen && seenAt[0] + 2 * PI_F > end - 0.1f) end = seenAt[0] + 2 * PI_F + 0.35f;
-    else if (scanFixes < 3 && nSeen) end = fmaxf(end, seenAt[0] + 2 * PI_F + 0.35f);
-    if (turned < end + 2 * DEG || b) { if (turned < end + 1) return; }
+    // Turn on until the first exit comes round again. That is exactly one real turn, however
+    // much the wheels slipped, so all angles can be scaled to fit.
+    float end = 2 * PI_F + (nSeen ? seenAt[0] : scanFrom) + 25 * DEG;
+    if (nSeen > 1 && seenAt[nSeen - 1] - seenAt[0] < 2 * PI_F - 25 * DEG) end += 20 * DEG;  // not come round yet
+    if (b ? turned < end + 1 : turned < end) return;
     set(0, 0);
     w = 0;
 
-    float scale = 1;
-    if (scanFixes < 3 && nSeen > 1) {
-      float best = 0.25f;
-      for (int i = 1; i < nSeen; i++) {
-        float d = seenAt[i] - seenAt[0] - 2 * PI_F;
-        if (fabsf(d) < fabsf(best)) best = d;
-      }
-      if (fabsf(best) < 0.25f) {
-        float ratio = 1 + best / (2 * PI_F);
-        scale = 1 / ratio;
-        trackFix = clampF(trackFix * ratio, 0.9f, 1.1f);
-        scanFixes++;
-      }
+    int n = nSeen;  // different exits
+    float scale = 1, best = 42 * DEG;
+    for (int i = 1; i < nSeen; i++) {
+      float d = seenAt[i] - seenAt[0] - 2 * PI_F;
+      if (fabsf(d) < fabsf(best)) { best = d; n = i; }
+    }
+    turnKnown = n < nSeen;
+    if (turnKnown) {
+      float ratio = 1 + best / (2 * PI_F);
+      scale = 1 / ratio;
+      trackFix = clampF(trackFix * (1 + 0.3f * (ratio - 1)), 0.93f, 1.07f);  // learn the lasting part
     }
     th = wrapA(scanTh + turned * scale);
     float dirs[MAX_SEEN];
-    int n = 0;
-    for (int i = 0; i < nSeen; i++) {  // seen twice = the same exit
-      float d = wrapA(scanTh + seenAt[i] * scale);
-      bool dup = false;
-      for (int j = 0; j < n; j++) dup |= fabsf(wrapA(d - dirs[j])) < 8 * DEG;
-      if (!dup) dirs[n++] = d;
-    }
+    for (int i = 0; i < n; i++) dirs[i] = wrapA(scanTh + seenAt[i] * scale);
     judge(dirs, n);
   }
 
@@ -471,7 +474,7 @@ struct Brain {
       for (int k = 0; k < 7; k++) if (t.mask >> k & 1) { m++; sum += (3 - k) * irPitch; }
       if (!m || m > 3) continue;
       float a = t.th10 * 0.1f * DEG, l = sum / m;
-      float px = t.x + irAxle * cosf(a) - l * sinf(a) - jx, py = t.y + irAxle * sinf(a) + l * cosf(a) - jy;
+      float px = t.x + irAxle * cosf(a) - l * sinf(a) - x, py = t.y + irAxle * sinf(a) + l * cosf(a) - y;
       float d = hypotf(px, py);
       if (d > 0.8f * irAxle && d < 1.3f * irAxle) return atan2f(py, px);
     }
@@ -485,7 +488,16 @@ struct Brain {
       float d = fabsf(wrapA(dirs[i] - back));
       if (d < best) { best = d; b = i; }
     }
-    if (b >= 0) { back = dirs[b]; dirs[b] = dirs[--n]; }
+    if (b >= 0) {
+      // The line we came along must lie where it was drawn. If not, the wheels slipped in the turn.
+      float slip = wrapA(back - dirs[b]);
+      if (!turnKnown && fabsf(slip) > 6 * DEG) {
+        th = wrapA(th + slip);
+        for (int i = 0; i < n; i++) dirs[i] = wrapA(dirs[i] + slip);
+      }
+      back = dirs[b];
+      dirs[b] = dirs[--n];
+    }
     backDir = back;
     if (n == 1) {
       checkExit = isBend = true;
@@ -723,6 +735,10 @@ struct Brain {
         float rem = turnGoal - turnDir * turned;  // goes negative after passing the exit
         bool centred = rem < turnTol && count && !wide() && fabsf(pos) < 0.9f * irPitch;
         bool facing = rem <= 0 && count && (turnTol < 20 * DEG || wide());  // maybe over another junction
+        if (centred) {  // the exit's direction is known, so this shows the slip of the turn itself
+          float d = wrapA(turnDirTo + atan2f(pos, irAxle) - th);
+          if (fabsf(d) > (turnTol < 14 * DEG ? 5 : 1) * DEG) th = wrapA(th + d);
+        }
         if (centred || facing) {
           set(0, 0);
           w = 0;

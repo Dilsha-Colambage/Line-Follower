@@ -99,8 +99,9 @@ static vector<Arena> arenas() {
 
 static Brain b;
 static float shift = 0;  // map error in mm put in sideways when leaving a square
+static float slipPc = 3;  // wheel slip while turning on the spot, percent, new for every turn
 static float hard = 1;  // multiplies wheel size errors
-struct Result { bool ok; string why; float t, err; };
+struct Result { bool ok; string why; float t, err, twist; };
 
 static Result run(const Arena &a, unsigned seed, bool verbose) {
   mt19937 rng(seed);
@@ -118,10 +119,10 @@ static Result run(const Arena &a, unsigned seed, bool verbose) {
   b.thBias = 0;
   b.trackFix = 1;
   b.uTurnDir = seed % 2 ? 1 : -1;  // turn back to the left or to the right
-  b.scanFixes = 0;
   b.begin();
-  Mode last = M_IDLE, prevMode = M_IDLE; int lastN = 1;
-  bool wrongLine = false; const char *lastMsg = "";
+  Mode last = M_IDLE, prevMode = M_IDLE, spinMode = M_IDLE; int lastN = 1;
+  bool wrongLine = false;
+  float spin = 1, twist = 0; const char *lastMsg = "";
   uint32_t ms = 0;
   const uint32_t limit = a.noBox ? 500000 : 300000;
   for (; ms < limit; ms += 5) {
@@ -145,7 +146,9 @@ static Result run(const Arena &a, unsigned seed, bool verbose) {
     }
     // true wheel travel this step, then what the encoders report
     float dl = vl * 0.005f, dr = vr * 0.005f;
-    float dsT = (dl + dr) / 2, dT = (dr - dl) / trk;
+    if (b.mode != spinMode) { spinMode = b.mode; spin = b.mode == M_SCAN || b.mode == M_TURN ? 1 + rnd(slipPc / 100) : 1; }
+    float dsT = (dl + dr) / 2, dT = (dr - dl) / trk * spin;
+    if (b.mode == M_FOLLOW) twist = fmaxf(twist, fabsf(wrapA(b.th - T)));
     X += dsT * cosf(T + dT / 2); Y += dsT * sinf(T + dT / 2); T += dT;
     float sf = slipF * fabsf(dT), sl = slipL * fabsf(dT);
     X += sf * cosf(T) - sl * sinf(T); Y += sf * sinf(T) + sl * cosf(T);
@@ -196,12 +199,12 @@ static Result run(const Arena &a, unsigned seed, bool verbose) {
     bool good = b.mode != M_IDLE && !open && kinds[N_START] == 1 && kinds[N_END] == 2 && kinds[N_SQUARE] == 2 &&
                 kinds[N_JUNCTION] >= 4 && kinds[N_JUNCTION] <= 9;
     return {good, to_string(kinds[1]) + " junctions, " + to_string(kinds[2]) + " ends, " + to_string(kinds[3]) + " squares, " +
-                  to_string(open) + " open, " + b.msg, ms / 1000.0f, 0};
+                  to_string(open) + " open, " + b.msg, ms / 1000.0f, 0, twist / DEG};
   }
   float err = hypotf(box.x - a.drop.x, box.y - a.drop.y);
   bool lost = wrongLine;
   bool ok = b.finished && err < 25 && !lost;
-  return {ok, lost ? "TOOK THE WRONG LINE" : ms >= limit ? "time out" : b.msg, ms / 1000.0f, err};
+  return {ok, lost ? "TOOK THE WRONG LINE" : ms >= limit ? "time out" : b.msg, ms / 1000.0f, err, twist / DEG};
 }
 
 // Usage: sim            all arenas, 100 seeds each
@@ -210,23 +213,26 @@ static Result run(const Arena &a, unsigned seed, bool verbose) {
 //        sim 3 0 2      arena 3 with wheel size errors twice as large
 //        sim 3 0 1 20   arena 3 with 20 seeds only
 //        sim 3 0 1 20 15  the same, with a 15 mm map error put in at every square
+//        sim 3 0 1 20 0 6  the same, with 6 % wheel slip in turns (default 3)
 int main(int argc, char **argv) {
   int only = argc > 1 ? atoi(argv[1]) : -1, seed = argc > 2 ? atoi(argv[2]) : 0, bad = 0;
   if (argc > 3) hard = atof(argv[3]);
   if (argc > 5) shift = atof(argv[5]);
+  if (argc > 6) slipPc = atof(argv[6]);
   auto list = arenas();
   for (int n = 0; n < (int)list.size(); n++) {
     if (only >= 0 && n != only) continue;
     int ok = 0, seeds = seed ? 1 : argc > 4 ? atoi(argv[4]) : 100;
-    float t = 0, worst = 0;
+    float t = 0, worst = 0, twist = 0;
     string why;
     for (int i = 0; i < seeds; i++) {
       Result r = run(list[n], seed ? seed : i + 1, seed != 0);
+      twist = fmaxf(twist, r.twist);
       if (r.ok) { ok++; t += r.t; worst = fmaxf(worst, r.err); }
       else if (why.empty()) why = "seed " + to_string(i + 1) + ": " + r.why + ", box " + to_string((int)r.err) + " mm off";
     }
     bad += ok < seeds;
-    printf("%d %-30s %3d/%d  avg %5.1f s  worst placing %2.0f mm  %s\n", n, list[n].name.c_str(), ok, seeds, ok ? t / ok : 0, worst, why.c_str());
+    printf("%d %-30s %3d/%d  avg %5.1f s  worst placing %2.0f mm  map twist %2.0f deg  %s\n", n, list[n].name.c_str(), ok, seeds, ok ? t / ok : 0, worst, twist, why.c_str());
   }
   return bad ? 1 : 0;
 }

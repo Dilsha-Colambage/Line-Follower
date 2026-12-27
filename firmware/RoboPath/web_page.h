@@ -211,7 +211,7 @@ async function poll(){
     if(!document.querySelector('.grp'))await loadParams();
     $('st').textContent=d.st;$('msg').textContent=d.msg;
     $('pos').textContent=d.pos.toFixed(0)+' mm';
-    for(let i=0;i<3;i++)$('t'+i).textContent=d.tof[i]<0?'-':d.tof[i];
+    for(let i=0;i<3;i++)$('t'+i).textContent=!(d.tok>>i&1)?'no sensor':d.tof[i]<0?'-':d.tof[i];
     $('box').textContent=d.box?'yes':'no';for(const k of['sl','sr','el','er'])$(k).textContent=d[k];$('l').textContent=d.l;$('r').textContent=d.r;
     $('us').textContent=(d.us/1000).toFixed(1);
     [...$('bars').children].forEach((e,i)=>{

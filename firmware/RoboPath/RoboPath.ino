@@ -394,11 +394,20 @@ Adafruit_VL53L0X tof[3];
 void tofBegin() {
   for (uint8_t p : XSHUT) { pinMode(p, OUTPUT); digitalWrite(p, LOW); }
   vTaskDelay(pdMS_TO_TICKS(20));
+  const char *name[3] = {"left", "front", "right"};
   for (int i = 0; i < 3; i++) {  // wake them one by one to give each its own address
-    digitalWrite(XSHUT[i], HIGH);
-    vTaskDelay(pdMS_TO_TICKS(20));
-    if (tof[i].begin(0x30 + i, false, &Wire) && tof[i].startRangeContinuous(35)) tofOk = tofOk | (1 << i);
-    else { digitalWrite(XSHUT[i], LOW); Serial.printf("ToF %d not found\n", i); }
+    for (int attempt = 1; attempt <= 4; attempt++) {
+      digitalWrite(XSHUT[i], HIGH);
+      vTaskDelay(pdMS_TO_TICKS(20));
+      if (tof[i].begin(0x30 + i, false, &Wire) && tof[i].startRangeContinuous(35)) {
+        tofOk = tofOk | (1 << i);
+        Serial.printf("ToF %s OK, attempt %d\n", name[i], attempt);
+        break;
+      }
+      digitalWrite(XSHUT[i], LOW);  // switch it off so it cannot disturb the others
+      vTaskDelay(pdMS_TO_TICKS(50));
+      if (attempt == 4) Serial.printf("ToF %s NOT FOUND: check its wiring\n", name[i]);
+    }
   }
 }
 
@@ -485,9 +494,9 @@ void sendData() {
   char b[640];
   int n = snprintf(b, sizeof(b),
                    "{\"st\":\"%s\",\"msg\":\"%s\",\"cal\":%d,\"bad\":%d,\"pos\":%.1f,\"l\":%d,\"r\":%d,\"us\":%lu,"
-                   "\"sl\":%d,\"sr\":%d,\"tof\":[%d,%d,%d],\"box\":%d,\"run\":%d,\"el\":%lld,\"er\":%lld",
+                   "\"tok\":%d,\"sl\":%d,\"sr\":%d,\"tof\":[%d,%d,%d],\"box\":%d,\"run\":%d,\"el\":%lld,\"er\":%lld",
                    stateName(), msg, calOk ? 1 : 0, badMask, brain.pos, outL, outR, (unsigned long)workUs,
-                   (int)piL.speed, (int)piR.speed, tofMm[0], tofMm[1], tofMm[2], brain.carrying ? 1 : 0,
+                   (int)tofOk, (int)piL.speed, (int)piR.speed, tofMm[0], tofMm[1], tofMm[2], brain.carrying ? 1 : 0,
                    app == RUN ? 1 : 0, (long long)encL.getCount(), (long long)encR.getCount());
   const char *names[3] = {"raw", "filt", "norm"};
   volatile int *arr[3] = {rawV, filtV, normV};

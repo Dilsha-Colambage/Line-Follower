@@ -1,6 +1,6 @@
 # RoboPath Challenge Robot
 
-Planning repository for the RoboPath Challenge, an autonomous embedded-systems robot project. This repository is set up for team planning and documentation; **no firmware or other implementation code has been added yet**.
+Planning repository for the RoboPath Challenge, an autonomous embedded-systems robot project. The firmware follows lines, maps junctions, and picks and places the box; the maze and ramp stages are still to be written. See `firmware/README.md`.
 
 ## Challenge overview
 
@@ -23,7 +23,7 @@ Treat the competition brief and any later official clarifications as authoritati
 - `docs/` — competition requirements, planning notes, and report preparation.
 - `mechanical/` — chassis, dimensions, pickup mechanism, and mechanical design.
 - `electronics/` — component selection, power, wiring, and circuit documentation.
-- `firmware/` — planned embedded software structure; implementation has not started.
+- `firmware/` — robot code (`RoboPath/` is the main sketch) and set-up steps.
 - `testing/` — test plans, results, and calibration records.
 
 Each folder README describes what belongs there and what the team should decide or document. Add implementation files only when the team is ready to begin that work.

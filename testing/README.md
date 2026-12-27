@@ -1,6 +1,6 @@
 # Testing and Calibration
 
-Keep test plans, calibration notes, measured results, and trial-run records here. No test code or test fixtures have been added.
+Keep test plans, calibration notes, measured results, and trial-run records here. `sim/` holds a PC simulator for the robot's decision code.
 
 ## Suggested test stages
 
@@ -12,3 +12,13 @@ Keep test plans, calibration notes, measured results, and trial-run records here
 - Record each trial's configuration, conditions, outcome, and changes made.
 
 Use the actual arena or an equivalent trial field where possible. Confirm all acceptance details with the organizers; the brief permits trial runs for calibration.
+
+## Simulator
+
+`sim/sim.cpp` runs the real `firmware/RoboPath/brain.h` in eight made-up arenas, with sensor noise, unequal motors and wheel size errors. Run it after every change to `brain.h`:
+
+```
+g++ -O2 -o /tmp/robopath_sim testing/sim/sim.cpp && /tmp/robopath_sim
+```
+
+`/tmp/robopath_sim 5 7` prints a step by step log of arena 5 with random seed 7. The simulator checks decisions, not real motors, light or the gripper, so its PID values are only a starting point.

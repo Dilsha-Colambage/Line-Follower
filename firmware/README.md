@@ -26,7 +26,9 @@ Libraries: `ESP32Encoder`, `Adafruit VL53L0X`, `Adafruit SSD1306`. Flash through
 
 An empty square found before the box is remembered as the drop square.
 
-The look-around turn is only for new places. At a junction, line end or bend that is already on the map (within
+The look-around turn is only for new places that are not plain right-angle junctions. Clean 90 degree branches are read
+while creeping over them: both outer sensors of a side must cross the branch at the same moment. Slanted, curved or
+unclear ones get the turn. Switch: "Read right-angle junctions while creeping". At a junction, line end or bend that is already on the map (within
 45 to 75 mm of where it should be) the robot turns straight to the exit it wants. Switch: "No look-around at known junctions".
 
 ### First set-up, in this order

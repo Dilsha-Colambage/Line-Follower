@@ -7,7 +7,7 @@ float emaA, overN, median, noiseF, lineThr, blackHi, irFlip;
 float wKp, wKi, wFf, minPwm, maxPwm, invL, invR;
 float tpmL, tpmR, encInvL, encInvR, track, irAxle, irPitch, snap90;
 float sqMm, gapMm, mergeMm;
-float quickJn, readJn;
+float quickJn, readJn, circle;
 float pickTof, grabTof, confMm, needSq, dropBack, dropClear;
 float gripOn, gOpen, gClose, aUp, aDown, servoSpd, servoMs;
 
@@ -58,6 +58,7 @@ Param P[] = {
 
   {"quickJn", "Track", "No look-around at known junctions", &quickJn, 1, 0, 1, 1},
   {"readJn", "Track", "Read right-angle junctions while creeping", &readJn, 1, 0, 1, 1},
+  {"circle", "Track", "Turn a full circle at unclear junctions", &circle, 0, 0, 1, 1},
   {"pickTof", "Pick and place", "Box seen: front ToF below (mm)", &pickTof, 60, 40, 500, 5},
   {"grabTof", "Pick and place", "ToF when box is in the jaws (mm)", &grabTof, 17, 0, 300, 1},
   {"confMm",  "Pick and place", "Look for square within (mm)", &confMm, 130,  60,  250,  5},

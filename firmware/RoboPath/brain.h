@@ -42,7 +42,7 @@ struct Exit {
   int8_t to;     // node at the other end, -1 = unknown
   uint8_t used;  // times driven; 0 = not tried yet
   bool dead;     // turned there but found no line
-  bool clear = false;  // read while creeping: a sure exit, but its direction is only roughly known
+  uint8_t read = 0;  // 0 = measured by a full turn, 1 = clean 90 degrees seen while creeping, 2 = rough angle seen while creeping
 };
 struct Node {
   NodeType type;
@@ -263,7 +263,7 @@ struct Brain {
       idx = nNodes;
       Node &k = node[idx];
       k.type = type; k.x = nx; k.y = ny; k.n = 0;
-      for (int j = 0; j < nd; j++) k.e[k.n++] = {wrapA(dirs[j]), -1, 0, false, type == N_JUNCTION && cleanRead};
+      for (int j = 0; j < nd; j++) k.e[k.n++] = {wrapA(dirs[j]), -1, 0, false, (uint8_t)(type != N_JUNCTION ? 0 : cleanRead ? 1 : roughRead ? 2 : 0)};
       nNodes = nNodes + 1;
     }
     Node &k = node[idx];
@@ -325,6 +325,13 @@ struct Brain {
     if (carrying && dropNode >= 0) e = route(curNode, true);
     if (e < 0) e = untried(curNode);
     if (e < 0) e = route(curNode, false);
+    if (e < 0) {  // nothing left: give exits that seemed to be missing another chance
+      for (int i = 0; i < nNodes; i++)
+        for (int j = 0; j < node[i].n; j++)
+          if (node[i].e[j].dead) { node[i].e[j].dead = false; node[i].e[j].used = 0; }
+      e = untried(curNode);
+      if (e < 0) e = route(curNode, false);
+    }
     if (e < 0) {  // everything known is explored: use the least driven way
       int least = 1000;
       for (int i = 0; i < k.n; i++) {
@@ -334,15 +341,15 @@ struct Brain {
     }
     if (e < 0) { halt("Stopped: no way on"); return; }
     atBend = false;
-    checkExit = k.type == N_JUNCTION && !k.e[e].used && !k.e[e].clear;
-    learnDir = k.type == N_JUNCTION && !k.e[e].used && k.e[e].clear && fabsf(wrapA(k.e[e].dir - arrTh)) > 30 * DEG;
+    checkExit = k.type == N_JUNCTION && !k.e[e].used && k.e[e].read != 1;
+    learnDir = k.type == N_JUNCTION && !k.e[e].used && k.e[e].read && fabsf(wrapA(k.e[e].dir - arrTh)) > 30 * DEG;
     isBend = false;
     cameByExit = cameBy;
     if (k.e[e].used < 250) k.e[e].used++;
     curExit = e;
     float d = wrapA(k.e[e].dir - arrTh);
     // Keep this tight: near a square, another line can be only 45 degrees away from ours.
-    turnTo(k.e[e].dir, isSquare(k.type) ? 12 : 15, fabsf(d) < 30 * DEG ? "Straight on"
+    turnTo(k.e[e].dir, isSquare(k.type) ? 12 : learnDir && k.e[e].read == 2 ? 30 : 15, fabsf(d) < 30 * DEG ? "Straight on"
            : fabsf(d) > 150 * DEG ? "Turning back" : d > 0 ? "Turning left" : "Turning right");
   }
 
@@ -356,7 +363,7 @@ struct Brain {
     trailAtWide = nTrail - 1;
     jx = node[t].x;
     jy = node[t].y;
-    cleanRead = goesOn = false;
+    cleanRead = roughRead = goesOn = haveRead = false;
     backKnown = true;  // we come from the square
     backHint = atan2f(node[curNode].y - jy, node[curNode].x - jx);
     enter(M_ADVANCE);
@@ -408,19 +415,21 @@ struct Brain {
   bool backKnown = false;
   float backHint = 0;
   float wideX = 0, wideY = 0, midX = 0, midY = 0, creepTh = 0;
-  bool cleanRead = false, goesOn = false;
+  bool cleanRead = false, roughRead = false, goesOn = false;
+  bool haveRead = false;  // creeping gave a full picture of this place
+  float sideAng[2] = {0, 0};  // angle of the left and right branch from straight on
   uint8_t cleanSides = 0;  // 1 = left, 2 = right
-  float blackTo[7], blackLen[7], aheadL = 0;
+  float blackFrom7[7], blackTo[7], blackLen[7], aheadL = 0;
   bool isClear() const { return count && groups == 1 && maxRun <= 3 && fabsf(pos) < 1.6f * irPitch; }
 
   void startCreep() {
     float h = holdTh;  // direction of the line
-    looked = backKnown = cleanRead = goesOn = false;
+    looked = backKnown = cleanRead = roughRead = goesOn = haveRead = false;
     enter(M_CREEP);
     holdTh = creepTh = h;
     sqRun = wideFrom = wideTo = lastMid = clearD = lostRun = 0;
     midPos = clampF(linePos, -20, 20);
-    for (int i = 0; i < 7; i++) blackTo[i] = blackLen[i] = 0;
+    for (int i = 0; i < 7; i++) blackFrom7[i] = blackTo[i] = blackLen[i] = 0;
     wideX = midX = x + irAxle * cosf(th);
     wideY = midY = y + irAxle * sinf(th);
     wideX += midPos * sinf(th);
@@ -459,15 +468,30 @@ struct Brain {
     cleanRead = cleanSides != 0;
     goesOn = cleanRead && ahead;
   }
+  // Not clean right angles: take every side whose outer sensor saw black. The branch reaches the
+  // outer sensor earlier or later than the one next to it, and that gives its angle.
+  void readRough(bool ahead) {
+    cleanSides = 0;
+    for (int side = 0; side < 2; side++) {
+      int o = side ? 6 : 0, m = side ? 5 : 1;
+      if (blackLen[o] < 6) continue;
+      float late = (blackFrom7[o] + blackTo[o] - blackFrom7[m] - blackTo[m]) / 2;
+      sideAng[side] = clampF(atan2f(irPitch, late), 35 * DEG, 145 * DEG);
+      cleanSides |= side + 1;
+    }
+    roughRead = true;
+    goesOn = ahead;
+  }
   void judgeClean() {
+    if (cleanRead) sideAng[0] = sideAng[1] = PI_F / 2;
     // The line runs straight through, so its direction has not changed: any difference is drift.
     if (goesOn && isClear()) th = wrapA(creepTh + atan2f(pos, irAxle));
     float d[4];
     int n = 0;
     d[n++] = wrapA(creepTh + PI_F);
     if (goesOn) d[n++] = creepTh;
-    if (cleanSides & 1) d[n++] = wrapA(creepTh + PI_F / 2);
-    if (cleanSides & 2) d[n++] = wrapA(creepTh - PI_F / 2);
+    if (cleanSides & 1) d[n++] = wrapA(creepTh + sideAng[0]);
+    if (cleanSides & 2) d[n++] = wrapA(creepTh - sideAng[1]);
     turnKnown = true;
     backKnown = true;
     backHint = d[0];
@@ -486,7 +510,7 @@ struct Brain {
     sqRun = middle5() >= 4 ? sqRun + ds : 0;
     if (sqRun >= sqMm) { atSquare(); return; }
     float sx = x + irAxle * cosf(th), sy = y + irAxle * sinf(th);
-    for (int i = 0; i < 7; i++) if (on[i]) { blackLen[i] += ds; blackTo[i] = s; }
+    for (int i = 0; i < 7; i++) if (on[i]) { if (blackLen[i] <= 0) blackFrom7[i] = s; blackLen[i] += ds; blackTo[i] = s; }
     if (on[2] || on[3] || on[4]) { lastMid = s; midX = sx; midY = sy; }
     if (w2) {
       wideTo = s;
@@ -500,13 +524,22 @@ struct Brain {
     }
     lostRun = count ? 0 : lostRun + ds;
     if (lostRun > 12) {  // nothing ahead: centre of the last black
+      haveRead = true;
       readSides(false);
+      if (!cleanRead) readRough(false);
       if (cleanRead) goTo((wideX + wideX1) / 2, (wideY + wideY1) / 2);
       else goTo(midX - 15 * cosf(th) + midPos * sinf(th), midY - 15 * sinf(th) - midPos * cosf(th));
     } else if ((clearD > 25 && count) || s > 200) {
       float l = -(sx - wideX) * sinf(creepTh) + (sy - wideY) * cosf(creepTh) - pos;
       // the line ahead must run on in the same direction
       if (s <= 200 && isClear() && fabsf(l - aheadL) < 7) readSides(true);
+      if (!cleanRead && circle < 0.5f) {
+        // the line only curved to one side: no junction at all
+        if (!isClear() && !w2) { follow("Following line"); return; }
+        readRough(isClear());
+        if (!cleanSides) { follow("Following line"); return; }
+      }
+      haveRead = true;
       goTo((wideX + wideX1) / 2, (wideY + wideY1) / 2);
     }
   }
@@ -533,7 +566,7 @@ struct Brain {
     float full = turnSpd / (track / 2);
     set(0, 0.8f * full);
     bool b = on[3];
-    if (step == 0) { cleanRead = false; nSeen = 0; scanTh = th; scanFrom = 0; wasOn = b; step = b ? 1 : 2; }
+    if (step == 0) { cleanRead = roughRead = false; nSeen = 0; scanTh = th; scanFrom = 0; wasOn = b; step = b ? 1 : 2; }
     if (step == 1) {  // started on a line: count it at the end of the turn instead
       if (!b) { scanFrom = turned; wasOn = false; step = 2; }
       else if (turned > 100 * DEG) { halt("Stopped: black all around"); return; }
@@ -615,6 +648,13 @@ struct Brain {
     if (dNode > tol || (k.type != N_JUNCTION && k.type != N_END)) return false;
     int b = findExit(k, back, 35 * DEG);
     if (b < 0 || k.e[b].to != curNode) return false;
+    nQuick++;
+    useNode(t, b);
+    return true;
+  }
+  // We are at node t of the map and came in by its exit b.
+  void useNode(int t, int b) {
+    Node &k = node[t];
     x += k.x - jx;
     y += k.y - jy;
     sinceFix = 0;
@@ -622,9 +662,7 @@ struct Brain {
     if (k.e[b].used < 250) k.e[b].used++;
     curNode = t;
     curExit = b;
-    nQuick++;
     decide();
-    return true;
   }
 
   // Direction from the junction to the line we came along, from the recorded trail.
@@ -666,9 +704,9 @@ struct Brain {
     if (n == 1) {
       checkExit = !cleanRead;
       isBend = true;
-      learnDir = cleanRead;
+      learnDir = cleanRead || roughRead;
       bendOut = dirs[0];
-      turnTo(dirs[0], 15, "Corner or curve");
+      turnTo(dirs[0], roughRead ? 30 : 15, "Corner or curve");
       return;
     }  // only one way on: not a junction
     if (n == 0 && b < 0) { enter(M_RECOVER); msg = "Searching for line"; return; }
@@ -680,10 +718,17 @@ struct Brain {
         float q = hypotf(node[i].x - jx, node[i].y - jy);
         if (node[i].type == N_JUNCTION && q < d) { d = q; near = i; }
       }
-      if (near >= 0) {
+      if (near >= 0 && circle < 0.5f && haveRead) {
+        int e = d < 80 ? findExit(node[near], back, 40 * DEG) : -1;
+        if (e >= 0) {
+          if (curNode >= 0) { node[near].e[e].to = curNode; node[curNode].e[curExit].to = near; }
+          useNode(near, e);
+          return;
+        }
+      } else if (near >= 0) {
         float dx = node[near].x - x, dy = node[near].y - y;
         looked = true;
-        cleanRead = goesOn = false;
+        cleanRead = roughRead = goesOn = false;
         jx = node[near].x;
         jy = node[near].y;
         // face it (or face away and reverse), then drive there
@@ -889,7 +934,7 @@ struct Brain {
         if (step == 0) next();
         set(0, 0);
         if (waited(120) && !quick()) {
-          if (cleanRead && !looked && readJn > 0.5f) { judgeClean(); break; }
+          if (!looked && ((cleanRead && readJn > 0.5f) || (haveRead && circle < 0.5f))) { judgeClean(); break; }
           enter(M_SCAN); msg = "Looking around"; }
         break;
       }
@@ -913,7 +958,7 @@ struct Brain {
         if (centred) {  // the exit's direction is known, so this shows the slip of the turn itself
           float d = wrapA(turnDirTo + atan2f(pos, irAxle) - th);
           if (learnDir) {  // first time: learn the exact direction instead
-            float part = 0.5f * d;  // half is the exit's real angle, half is our own error
+            float part = (turnTol > 20 * DEG ? 1 : 0.5f) * d;  // half is the exit's real angle, half is our own error
             if (isBend) bendOut = wrapA(bendOut - part);
             else node[curNode].e[curExit].dir = wrapA(turnDirTo - part);
             th = wrapA(th + d - part);
@@ -927,6 +972,14 @@ struct Brain {
           if (checkExit) { checkExit = false; enter(M_VERIFY); msg = "Is this exit real?"; break; }
           follow("Following line");
           nearNode();
+          break;
+        }
+        if (rem < -turnTol - 20 * DEG && checkExit && !isBend && circle < 0.5f) {  // no such exit: take another
+          set(0, 0);
+          w = 0;
+          node[curNode].e[curExit].dead = true;
+          curExit = cameByExit;
+          decide();
           break;
         }
         if (rem < -turnTol - 20 * DEG) { enter(M_RECOVER); recoverDir = -turnDir; msg = "Searching for line"; break; }
@@ -944,7 +997,10 @@ struct Brain {
         if (lostD > 3) { follow("Following line"); break; }
         if (s > gapMm && !count) {  // look around where the line stopped
           comeTh = th;
-          looked = backKnown = cleanRead = goesOn = false;
+          looked = backKnown = cleanRead = roughRead = goesOn = false;
+          cleanSides = 0;  // the line just stopped: a line end
+          haveRead = true;
+          creepTh = th;
           trailAtWide = nTrail - 1;
           goToPoint(-20, clampF(linePos, -20, 20));
         }

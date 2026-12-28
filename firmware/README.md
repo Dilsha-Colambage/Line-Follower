@@ -19,17 +19,19 @@ Libraries: `ESP32Encoder`, `Adafruit VL53L0X`, `Adafruit SSD1306`. Flash through
 ### How it works
 
 1. A PID on the line position sets the turn rate. A second loop holds each wheel's speed using the encoders.
-2. When the black is wider than a line, it may be a junction, a corner or just a tight curve. The robot creeps on to find the centre, puts its axle there and turns round once. The sensors sweep a 12.5 cm circle, and every exit shows up as a black band at its own angle. A long black patch is a square instead.
+2. When the black is wider than a line, it may be a junction, a corner or just a tight curve. The robot creeps on to find the centre, puts its axle there and turns to the exit it wants (see "Reading a junction" below). A long black patch is a square instead.
 3. Two exits = a bend, one = a line end, three or more = a junction. Junctions are stored in a map. It takes an untried exit first (straight, left, right). If there is none, it drives back to the nearest junction that has one. Before using a new exit it backs up 6 cm to check that the line really connects.
 4. Box: front ToF sees it, arm down, jaws open, drive up to it, grip, lift, then creep forward to confirm the black square that the box was hiding.
 5. Drop: on the next square that is not the start or the pickup square, reverse a little, arm down, open, reverse, stop.
 
 An empty square found before the box is remembered as the drop square.
 
-The look-around turn is only for new places that are not plain right-angle junctions. Clean 90 degree branches are read
-while creeping over them: both outer sensors of a side must cross the branch at the same moment. Slanted, curved or
-unclear ones get the turn. Switch: "Read right-angle junctions while creeping". At a junction, line end or bend that is already on the map (within
-45 to 75 mm of where it should be) the robot turns straight to the exit it wants. Switch: "No look-around at known junctions".
+**Reading a junction.** The robot does not circle. While it creeps over the black it notes which side sensors see black
+and whether the line goes on: whole array then nothing = T, one side then nothing = corner, one side then line = side
+branch, whole array then line = crossroad, nothing at all = line end. A slanted branch reaches the outer sensor earlier or
+later than the one next to it, which gives its rough angle; the exact one is learned when the robot first turns into it.
+Places already on the map (within 45 to 75 mm of where they should be) use the saved exits. The old full turn can be
+switched on for unclear junctions: "Turn a full circle at unclear junctions".
 
 ### First set-up, in this order
 

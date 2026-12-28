@@ -39,6 +39,8 @@ canvas{width:100%;height:130px;display:block;margin-top:12px;border:1px solid va
 .row{display:grid;grid-template-columns:1fr 84px;gap:2px 10px;align-items:center;padding:6px 0}
 .row input[type=range]{grid-column:1/-1;width:100%;accent-color:var(--acc);height:26px;margin:0}
 input[type=number]{font:inherit;width:100%;padding:6px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink)}
+#wf .row{grid-template-columns:110px 1fr;gap:8px 10px}
+#wf input{font:inherit;width:100%;min-width:0;padding:9px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink)}
 input[type=checkbox]{width:24px;height:24px;justify-self:end;accent-color:var(--acc)}
 .btns{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
 </style>
@@ -77,6 +79,16 @@ input[type=checkbox]{width:24px;height:24px;justify-self:end;accent-color:var(--
     <button data-c="defaults">Load defaults</button>
   </div>
   <div id="note" class="mut" role="status" style="margin-top:8px;min-height:21px">Changes apply immediately. Press Save settings to keep them after power off.</div>
+</section>
+<section class="wide">
+  <h2>Wi-Fi</h2>
+  <div id="net" class="mut">-</div>
+  <form id="wf">
+    <div class="row"><label for="wn">Network name</label><input id="wn" maxlength="32" autocapitalize="none" autocomplete="off" spellcheck="false">
+    <label for="wp">Password</label><input id="wp" type="password" maxlength="63" autocomplete="off"></div>
+    <div class="btns"><button>Save and join</button><button type="button" id="wx">Forget network</button></div>
+  </form>
+  <div id="wnote" class="mut" role="status" style="margin-top:8px;min-height:21px">Your home Wi-Fi or phone hotspot. It must be 2.4 GHz.</div>
 </section>
 </main>
 <script>
@@ -151,6 +163,12 @@ async function cmd(c){
   }catch(e){note(e.message,1)}
 }
 document.querySelectorAll('[data-c]').forEach(b=>b.onclick=()=>cmd(b.dataset.c));
+async function wifi(n,p){
+  const say=(t,bad)=>{$('wnote').textContent=t;$('wnote').className=bad?'badS':'mut'};
+  try{say(await req('/wifi?n='+encodeURIComponent(n)+'&p='+encodeURIComponent(p),1));$('wp').value=''}catch(e){say(e.message,1)}
+}
+$('wf').onsubmit=e=>{e.preventDefault();const n=$('wn').value.trim();n?wifi(n,$('wp').value):$('wn').focus()};
+$('wx').onclick=()=>{if(confirm('Forget the saved network?'))wifi('','')};
 $('go').onclick=()=>cmd('start');
 $('stop').onclick=()=>cmd('stop');
 
@@ -210,6 +228,7 @@ async function poll(){
     const d=JSON.parse(await req('/data'));
     if(!document.querySelector('.grp'))await loadParams();
     $('st').textContent=d.st;$('msg').textContent=d.msg;
+    $('net').textContent=d.net==2?'Joined. On that network open http://robopath.local or http://'+d.ip:d.net==1?'Not joined yet: network not found, or wrong password.':'No network saved. Using RoboPath-Tuner only.';
     $('pos').textContent=d.pos.toFixed(0)+' mm';
     for(let i=0;i<3;i++)$('t'+i).textContent=!(d.tok>>i&1)?'no sensor':d.tof[i]<0?'-':d.tof[i];
     $('box').textContent=d.box?'yes':'no';for(const k of['sl','sr','el','er'])$(k).textContent=d[k];$('l').textContent=d.l;$('r').textContent=d.r;

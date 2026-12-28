@@ -28,7 +28,9 @@ An empty square found before the box is remembered as the drop square.
 
 ### First set-up, in this order
 
-Join Wi-Fi `RoboPath-Tuner` (12345678) and open http://192.168.4.1. Lift the wheels for step 1.
+Join Wi-Fi `RoboPath-Tuner` (12345678) and open http://192.168.4.1. To stop switching networks, enter your
+home Wi-Fi or phone hotspot (2.4 GHz) once under **Wi-Fi** on that page. The robot then joins it at every
+start: open http://robopath.local or the address shown on the OLED. `RoboPath-Tuner` always stays on. Lift the wheels for step 1.
 
 1. **Test left / right wheel**: each must roll forward. If not, use "Reverse left/right motor".
 2. **Encoder: start**, roll the robot exactly 1 m forward by hand, **Encoder: 1 m done**. This also fixes a reversed encoder. Do not skip it: the map needs it.

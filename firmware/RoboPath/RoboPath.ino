@@ -13,6 +13,7 @@
 #include <Arduino.h>
 #include <WiFi.h>
 #include <WebServer.h>
+#include <ESPmDNS.h>
 #include <Preferences.h>
 #include <Wire.h>
 #include <Adafruit_GFX.h>
@@ -386,6 +387,59 @@ void controlTask(void *) {
   }
 }
 
+// ---------------------------------------------------------------- Wi-Fi (core 0)
+// The robot's own network is always on. It also joins the network saved from the web page.
+// Name and password are kept only in the robot's flash, never in the code.
+char netSsid[33] = "", netPass[65] = "";
+volatile uint32_t netIp = 0;  // address on the joined network, 0 = not joined
+bool netTrying = false;
+uint32_t netAt = 0;
+
+void netTry() {
+  WiFi.disconnect();
+  netIp = 0;
+  netTrying = netSsid[0] != 0;
+  netAt = millis();
+  if (netTrying) WiFi.begin(netSsid, netPass[0] ? netPass : nullptr);
+}
+
+void netBegin() {
+  Preferences pr;
+  if (pr.begin("robonet", true)) {
+    pr.getString("ssid", netSsid, sizeof(netSsid));
+    pr.getString("pass", netPass, sizeof(netPass));
+    pr.end();
+  }
+  WiFi.persistent(false);
+  WiFi.mode(WIFI_AP_STA);
+  WiFi.setAutoReconnect(false);  // netTick decides when to try
+  bool ok = WiFi.softAP(AP_SSID, AP_PASS);
+  WiFi.setSleep(false);
+  Serial.printf("Wi-Fi %s: %s -> http://%s\n", ok ? "ready" : "FAILED", AP_SSID, WiFi.softAPIP().toString().c_str());
+  if (MDNS.begin("robopath")) MDNS.addService("http", "tcp", 80);
+  netTry();
+}
+
+void netTick() {
+  static uint32_t last = 0;
+  if (!netSsid[0] || millis() - last < 250) return;
+  last = millis();
+  if (WiFi.status() == WL_CONNECTED) {
+    uint32_t ip = WiFi.localIP();
+    if (ip && ip != netIp) Serial.printf("Joined network -> http://%s or http://robopath.local\n", WiFi.localIP().toString().c_str());
+    netIp = ip;
+    netTrying = false;
+    netAt = millis();
+    return;
+  }
+  netIp = 0;
+  if (netTrying) {
+    if (millis() - netAt > 15000) { WiFi.disconnect(); netTrying = false; netAt = millis(); }
+  } else if (millis() - netAt > 10000 && WiFi.softAPgetStationNum() == 0) {
+    netTry();  // searching disturbs our own network, so only while nobody uses it
+  }
+}
+
 // ---------------------------------------------------------------- I2C task (core 0): ToF + OLED
 // Both share one bus, so one task owns it and the control loop never waits for it.
 Adafruit_SSD1306 oled(128, 64, &Wire, -1, 400000, 400000);
@@ -448,7 +502,8 @@ void drawOled() {
   oled.setCursor(0, 44);
   oled.printf("L%d F%d R%d", tofMm[0], tofMm[1], tofMm[2]);
   oled.setCursor(0, 55);
-  if (!cal) oled.print("NOT CALIBRATED");
+  if (app == IDLE && netIp && millis() / 3000 % 2) oled.print(IPAddress(netIp).toString());
+  else if (!cal) oled.print("NOT CALIBRATED");
   else oled.printf("pos%+3d nodes%d %s", (int)brain.pos, brain.nNodes, brain.carrying ? "BOX" : "");
   oled.display();
 }
@@ -491,13 +546,15 @@ void sendParams() {
 }
 
 void sendData() {
-  char b[640];
+  char b[720];
   int n = snprintf(b, sizeof(b),
                    "{\"st\":\"%s\",\"msg\":\"%s\",\"cal\":%d,\"bad\":%d,\"pos\":%.1f,\"l\":%d,\"r\":%d,\"us\":%lu,"
                    "\"tok\":%d,\"sl\":%d,\"sr\":%d,\"tof\":[%d,%d,%d],\"box\":%d,\"run\":%d,\"el\":%lld,\"er\":%lld",
                    stateName(), msg, calOk ? 1 : 0, badMask, brain.pos, outL, outR, (unsigned long)workUs,
                    (int)tofOk, (int)piL.speed, (int)piR.speed, tofMm[0], tofMm[1], tofMm[2], brain.carrying ? 1 : 0,
                    app == RUN ? 1 : 0, (long long)encL.getCount(), (long long)encR.getCount());
+  n += snprintf(b + n, sizeof(b) - n, ",\"net\":%d,\"ip\":\"%s\"", netIp ? 2 : netSsid[0] ? 1 : 0,
+                netIp ? IPAddress(netIp).toString().c_str() : "");
   const char *names[3] = {"raw", "filt", "norm"};
   volatile int *arr[3] = {rawV, filtV, normV};
   for (int a = 0; a < 3; a++) {
@@ -603,21 +660,47 @@ void handleCmd() {
   server.send(200, "text/plain", "OK");
 }
 
+// Save the network to join. An empty name = forget it.
+void handleWifi() {
+  if (app != IDLE) { server.send(409, "text/plain", "Stop the robot first"); return; }
+  String n = server.arg("n"), p = server.arg("p");
+  if (n.length() > 32) { server.send(400, "text/plain", "Network name is too long"); return; }
+  if (n.length() && p.length() && (p.length() < 8 || p.length() > 63)) { server.send(400, "text/plain", "The password must have 8 to 63 characters"); return; }
+  Preferences pr;
+  bool ok = pr.begin("robonet", false);
+  if (ok) {
+    if (n.length()) {
+      ok = pr.putString("ssid", n) == n.length();
+      pr.putString("pass", p);
+      ok = ok && pr.getString("pass", "") == p;
+    } else {
+      pr.clear();
+      p = "";
+    }
+    pr.end();
+  }
+  if (!ok) { server.send(500, "text/plain", "Saving failed"); return; }
+  strlcpy(netSsid, n.c_str(), sizeof(netSsid));
+  strlcpy(netPass, p.c_str(), sizeof(netPass));
+  server.send(200, "text/plain", n.length() ? "Saved. Joining now; this page may drop out for a few seconds" : "Network forgotten");
+  delay(300);  // let the answer reach the page first
+  netTry();
+}
+
 void webTask(void *) {
-  WiFi.mode(WIFI_AP);
-  bool ok = WiFi.softAP(AP_SSID, AP_PASS);
-  WiFi.setSleep(false);
-  Serial.printf("Wi-Fi %s: %s -> http://%s\n", ok ? "ready" : "FAILED", AP_SSID, WiFi.softAPIP().toString().c_str());
+  netBegin();
   server.on("/", HTTP_GET, [] { server.send_P(200, "text/html", PAGE); });
   server.on("/params", HTTP_GET, sendParams);
   server.on("/data", HTTP_GET, sendData);
   server.on("/map", HTTP_GET, sendMap);
   server.on("/set", HTTP_POST, handleSet);
   server.on("/cmd", HTTP_POST, handleCmd);
+  server.on("/wifi", HTTP_POST, handleWifi);
   server.onNotFound([] { server.send(404, "text/plain", "Not found"); });
   server.begin();
   for (;;) {
     server.handleClient();
+    netTick();
     vTaskDelay(pdMS_TO_TICKS(2));
   }
 }

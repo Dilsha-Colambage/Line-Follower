@@ -7,6 +7,7 @@ float emaA, overN, median, noiseF, lineThr, blackHi, irFlip;
 float wKp, wKi, wFf, minPwm, maxPwm, invL, invR;
 float tpmL, tpmR, encInvL, encInvR, track, irAxle, irPitch, snap90;
 float sqMm, gapMm, mergeMm;
+float quickJn;
 float pickTof, grabTof, confMm, needSq, dropBack, dropClear;
 float gripOn, gOpen, gClose, aUp, aDown, servoSpd, servoMs;
 
@@ -55,6 +56,7 @@ Param P[] = {
   {"gapMm",   "Track", "Longest gap to cross (mm)",           &gapMm,   50,   10,  110,  5},
   {"mergeMm", "Track", "Same junction if within (mm)",        &mergeMm, 50,   20,  200,  5},
 
+  {"quickJn", "Track", "No look-around at known junctions", &quickJn, 1, 0, 1, 1},
   {"pickTof", "Pick and place", "Box seen: front ToF below (mm)", &pickTof, 60, 40, 500, 5},
   {"grabTof", "Pick and place", "ToF when box is in the jaws (mm)", &grabTof, 17, 0, 300, 1},
   {"confMm",  "Pick and place", "Look for square within (mm)", &confMm, 130,  60,  250,  5},

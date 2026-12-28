@@ -250,6 +250,8 @@ struct Brain {
       if (curNode >= 0) {
         k.e[b].to = curNode;
         node[curNode].e[curExit].to = idx;
+        for (int i = 0; i < nBends; i++)
+          if (bend[i].b < 0 && bend[i].a == curNode && bend[i].ea == curExit) { bend[i].b = idx; bend[i].eb = b; }
       }
     }
     curNode = idx;
@@ -306,6 +308,7 @@ struct Brain {
       }
     }
     if (e < 0) { halt("Stopped: no way on"); return; }
+    atBend = false;
     checkExit = k.type == N_JUNCTION && !k.e[e].used;
     isBend = false;
     cameByExit = cameBy;
@@ -344,7 +347,11 @@ struct Brain {
       if (on[1] || on[2] || on[3] || on[4] || on[5]) blackD += fabsf(ds);
       if (driveTo(-D, creepSpd)) next();
     } else if (step == 2 && driveTo(D, creepSpd)) {
-      if (blackD > 0.75f * D) { follow("Following line"); return; }
+      if (blackD > 0.75f * D) {
+        if (isBend) addBend();
+        follow("Following line");
+        return;
+      }
       if (isBend) {  // the only way on was not real: this is a line end
         if (arrive(N_END, jx, jy, backDir, nullptr, 0) < 0) { halt("Stopped: map full"); return; }
       } else {
@@ -463,6 +470,60 @@ struct Brain {
     judge(dirs, n);
   }
 
+  // ---- places we know already need no look around
+  // A bend belongs to the line between two junctions: node a, exit ea <-> node b, exit eb.
+  struct Bend { float x, y, d1, d2; int8_t a, ea, b, eb; };
+  static const int MAX_BENDS = 40;
+  Bend bend[MAX_BENDS];
+  int nBends = 0, nQuick = 0;
+  bool atBend = false;  // the last turn was at a known bend
+  float bendOut = 0;
+  void addBend() {
+    if (nBends < MAX_BENDS) bend[nBends++] = {jx, jy, backDir, bendOut, (int8_t)curNode, (int8_t)curExit, -1, -1};
+  }
+
+  // The axle is on (jx, jy). If the map says what is here, go on at once. False = look around.
+  bool quick() {
+    if (quickJn < 0.5f || looked || curNode < 0) return false;
+    int t = node[curNode].e[curExit].to;
+    if (t < 0) return false;  // first time along this line
+    float tol = 45 + fminf(0.03f * sinceFix, 30), back = cameFrom();
+    float dNode = hypotf(node[t].x - jx, node[t].y - jy), dBend = 1e9f;
+    int m = -1;
+    for (int i = 0; i < nBends; i++) {
+      const Bend &q = bend[i];
+      if (!(q.a == curNode && q.ea == curExit) && !(q.b == curNode && q.eb == curExit)) continue;
+      float d = hypotf(q.x - jx, q.y - jy);
+      if (d < dBend) { dBend = d; m = i; }
+    }
+    if (m >= 0 && dBend < tol && dBend < dNode) {
+      const Bend &q = bend[m];
+      float e1 = fabsf(wrapA(q.d1 - back)), e2 = fabsf(wrapA(q.d2 - back));
+      if (fminf(e1, e2) > 35 * DEG) return false;
+      x += q.x - jx;
+      y += q.y - jy;
+      checkExit = isBend = false;
+      nQuick++;
+      atBend = true;
+      turnTo(e1 < e2 ? q.d2 : q.d1, 15, "Known bend");
+      return true;
+    }
+    Node &k = node[t];
+    if (dNode > tol || (k.type != N_JUNCTION && k.type != N_END)) return false;
+    int b = findExit(k, back, 35 * DEG);
+    if (b < 0 || k.e[b].to != curNode) return false;
+    x += k.x - jx;
+    y += k.y - jy;
+    sinceFix = 0;
+    arrTh = wrapA(k.e[b].dir + PI_F);
+    if (k.e[b].used < 250) k.e[b].used++;
+    curNode = t;
+    curExit = b;
+    nQuick++;
+    decide();
+    return true;
+  }
+
   // Direction from the junction to the line we came along, from the recorded trail.
   float cameFrom() const {
     if (backKnown) return backHint;
@@ -501,6 +562,7 @@ struct Brain {
     backDir = back;
     if (n == 1) {
       checkExit = isBend = true;
+      bendOut = dirs[0];
       turnTo(dirs[0], 15, "Corner or curve");
       return;
     }  // only one way on: not a junction
@@ -593,6 +655,8 @@ struct Brain {
     posLp = bendLp = 0;  // thBias is kept: the wheels are the same
     nTrail = 0;
     nNodes = 0;
+    nBends = nQuick = 0;
+    atBend = false;
     runId = runId + 1;
     curNode = curExit = dropNode = -1;
     carrying = finished = armDown = jawOpen = false;
@@ -715,7 +779,7 @@ struct Brain {
         }
         if (step == 0) next();
         set(0, 0);
-        if (waited(120)) { enter(M_SCAN); msg = "Looking around"; }
+        if (waited(120) && !quick()) { enter(M_SCAN); msg = "Looking around"; }
         break;
       }
 

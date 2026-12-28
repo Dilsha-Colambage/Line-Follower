@@ -26,6 +26,9 @@ Libraries: `ESP32Encoder`, `Adafruit VL53L0X`, `Adafruit SSD1306`. Flash through
 
 An empty square found before the box is remembered as the drop square.
 
+The look-around turn is only for new places. At a junction, line end or bend that is already on the map (within
+45 to 75 mm of where it should be) the robot turns straight to the exit it wants. Switch: "No look-around at known junctions".
+
 ### First set-up, in this order
 
 Join Wi-Fi `RoboPath-Tuner` (12345678) and open http://192.168.4.1. To stop switching networks, enter your

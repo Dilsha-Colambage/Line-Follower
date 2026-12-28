@@ -163,7 +163,7 @@ static Result run(const Arena &a, unsigned seed, bool verbose) {
       last = b.mode; lastMsg = b.msg;
     }
     // leaving a square, the robot must head back along its line, not up a neighbouring one
-    if (b.mode == M_FOLLOW && prevMode == M_TURN && b.curNode > 0 && Brain::isSquare(b.node[b.curNode].type) &&
+    if (b.mode == M_FOLLOW && prevMode == M_TURN && b.curNode > 0 && Brain::isSquare(b.node[b.curNode].type) && !b.atBend &&
         fabsf(wrapA(b.th - b.node[b.curNode].e[b.curExit].dir)) > 25 * DEG) wrongLine = true;
     if (b.mode == M_TURN && prevMode != M_TURN && b.curNode > 0 && Brain::isSquare(b.node[b.curNode].type)) {
       float e = seed % 4 < 2 ? shift : -shift;

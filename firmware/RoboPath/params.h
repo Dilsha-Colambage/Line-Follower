@@ -9,6 +9,7 @@ float tpmL, tpmR, encInvL, encInvR, track, irAxle, irPitch, snap90;
 float sqMm, gapMm, mergeMm;
 float quickJn, readJn, circle;
 float pickTof, grabTof, confMm, needSq, dropBack, dropClear;
+float wallSpd, wallKp, wallAuto, wallAng, wallGap, wallMax, wallFront, wallOut;
 float gripOn, gOpen, gClose, aUp, aDown, servoSpd, servoMs;
 
 struct Param {
@@ -65,6 +66,15 @@ Param P[] = {
   {"needSq",  "Pick and place", "Stop if no square under box", &needSq, 1,    0,   1,    1},
   {"dropBack","Pick and place", "Reverse before lowering (mm)", &dropBack, 75, -50, 200, 1},
   {"dropClear","Pick and place", "Reverse after release (mm)", &dropClear, 90, 20,  200, 5},
+
+  {"wallSpd", "Wall following", "Speed (mm/s)",               &wallSpd, 120,  40,  300,  5},
+  {"wallKp",  "Wall following", "Kp (degrees per mm off)",    &wallKp,  0.3,  0,   2,    0.05},
+  {"wallAng", "Wall following", "Steepest correction (deg)",  &wallAng, 15,   3,   40,   1},
+  {"wallAuto","Wall following", "Measure the corridor at the start", &wallAuto, 1, 0, 1, 1},
+  {"wallGap", "Wall following", "Wall distance if not measured (mm)", &wallGap, 80, 20, 300, 5},
+  {"wallMax", "Wall following", "Side open above, if not measured (mm)",    &wallMax, 200,  60,  800,  10},
+  {"wallFront","Wall following", "Turn when front wall is at (mm)", &wallFront, 60, 20, 400, 5},
+  {"wallOut", "Wall following", "Stop after no walls for (mm)", &wallOut, 400, 100, 2000, 50},
 
   {"gripOn",  "Gripper", "Gripper fitted (drive servos)",     &gripOn,  0,    0,   1,    1},
   {"gOpen",   "Gripper", "Grip servo: open (deg)",            &gOpen,   90,   0,   180,  1},

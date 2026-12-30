@@ -75,6 +75,7 @@ input[type=checkbox]{width:24px;height:24px;justify-self:end;accent-color:var(--
     <button data-c="encB">Encoder: 1 m done</button>
     <button data-c="metre">Drive 1 m</button>
     <button data-c="spin">Turn 5 times</button>
+    <button data-c="wall">Wall following</button>
     <button data-c="save">Save settings</button>
     <button data-c="defaults">Load defaults</button>
   </div>

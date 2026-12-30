@@ -22,3 +22,5 @@ g++ -O2 -o /tmp/robopath_sim testing/sim/sim.cpp && /tmp/robopath_sim
 ```
 
 `/tmp/robopath_sim 5 7` prints a step by step log of arena 5 with random seed 7. The simulator checks decisions, not real motors, light or the gripper, so its PID values are only a starting point.
+
+`sim/wall_sim.cpp` does the same for wall following (`wall.h`) in five mazes with corridors of 350 to 450 mm. The sensor positions and the robot outline in it are estimates.

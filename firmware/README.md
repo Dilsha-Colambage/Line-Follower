@@ -12,6 +12,7 @@ Libraries: `ESP32Encoder`, `Adafruit VL53L0X`, `Adafruit SSD1306`. Flash through
 | File | Contents |
 | --- | --- |
 | `brain.h` | Decisions: line following, junctions, map, pick and place. No Arduino code. |
+| `wall.h` | Wall following with the ToF sensors (test) |
 | `params.h` | Every tunable value |
 | `RoboPath.ino` | Pins, sensors, motors, servos, tasks, web server |
 | `web_page.h` | Tuning page with the live map |
@@ -48,6 +49,14 @@ start: open http://robopath.local or the address shown on the OLED. `RoboPath-Tu
 Gripper, once fitted: set the four servo angles first, then switch on "Gripper fitted". All angles start at 90 so nothing moves by surprise. "Box seen" must be longer than the gripper's reach, or it lowers onto the box.
 
 Official runs: hold the button during reset to keep Wi-Fi off. The map still works.
+
+## Wall following test
+
+`wall.h` follows walls with the three ToF sensors. It is a test for now: the main run does not use it yet. It needs no IR calibration.
+
+1. Put the robot in the middle of a corridor facing a wall, with its **wheels** where it should turn. Read "ToF front" on the web page and enter it as "Turn when front wall is at".
+2. Put it between two walls at the start and press **Wall following**. It measures the corridor, stays in the middle, and at a front wall turns 90 degrees to the open side.
+3. It stops after 400 mm without any wall, or with STOP or the button on the robot.
 
 ## Planned responsibilities
 

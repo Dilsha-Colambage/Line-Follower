@@ -15,7 +15,7 @@ Use the actual arena or an equivalent trial field where possible. Confirm all ac
 
 ## Simulator
 
-`sim/sim.cpp` runs the real `firmware/RoboPath/brain.h` in 16 arenas, including the team's own test track (8 and 9) and squares close to a junction (10 to 15), with sensor noise, unequal motors and wheel size errors. Run it after every change to `brain.h`:
+`sim/sim.cpp` runs the real `firmware/RoboPath/brain.h` in 18 arenas, including the team's own test track (8 and 9) and squares close to a junction (10 to 15) and the whole task in the figure from the guidelines (16 and 17, sizes guessed), with sensor noise, unequal motors and wheel size errors. Run it after every change to `brain.h`:
 
 ```
 g++ -O2 -o /tmp/robopath_sim testing/sim/sim.cpp && /tmp/robopath_sim

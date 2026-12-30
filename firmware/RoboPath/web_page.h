@@ -21,7 +21,8 @@ header{position:sticky;top:0;z-index:2;background:var(--card);border-bottom:1px 
 #msg{color:var(--mut);font-size:13px}
 button{font:inherit;font-weight:600;min-height:44px;padding:0 14px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer}
 button:focus-visible,input:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
-#go{background:#0b6e5b;color:#fff;border-color:#0b6e5b}
+#full{background:#0b6e5b;color:#fff;border-color:#0b6e5b}
+@media(max-width:480px){.top{flex-wrap:wrap}.stat{flex-basis:100%}.top button{flex:1}}
 #stop{background:#b3261e;color:#fff;border-color:#b3261e;min-width:84px}
 main{max-width:1000px;margin:auto;padding:14px;display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(300px,1fr))}
 section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;min-width:0}
@@ -48,7 +49,7 @@ input[type=checkbox]{width:24px;height:24px;justify-self:end;accent-color:var(--
 <body>
 <header><div class="in top">
   <div class="stat"><div id="st">Connecting</div><div id="msg" role="status"></div></div>
-  <button id="go">Start</button><button id="stop">STOP</button>
+  <button id="full">Full run</button><button id="go">Line + box</button><button id="stop">STOP</button>
 </div></header>
 <main id="main">
 <section class="wide">
@@ -170,6 +171,7 @@ async function wifi(n,p){
 }
 $('wf').onsubmit=e=>{e.preventDefault();const n=$('wn').value.trim();n?wifi(n,$('wp').value):$('wn').focus()};
 $('wx').onclick=()=>{if(confirm('Forget the saved network?'))wifi('','')};
+$('full').onclick=()=>cmd('full');
 $('go').onclick=()=>cmd('start');
 $('stop').onclick=()=>cmd('stop');
 

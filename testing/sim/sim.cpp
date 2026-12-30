@@ -5,7 +5,7 @@
 #include <random>
 #include <string>
 #include <vector>
-#include "../../firmware/RoboPath/brain.h"
+#include "../../firmware/RoboPath/mission.h"
 using namespace std;
 
 struct Seg { float x1, y1, x2, y2; };
@@ -18,6 +18,10 @@ struct Arena {
   Pt start = {0, 0};  // centre of the start square; the robot starts on it
   float startHalf = 75;
   bool noBox = false;  // explore only: passes if the map ends up with the right points
+  vector<Seg> walls;
+  vector<Pt> more;      // further squares the box may go to
+  bool full = false;    // whole task: box, maze, ramp, finish on the start square
+  float crest[2] = {0, 0};  // y of the two ramp tops, driven towards +y
   float dropAng = 0;  // drop square lies along its line
   void path(vector<Pt> p) { for (size_t i = 1; i < p.size(); i++) lines.push_back({p[i-1].x, p[i-1].y, p[i].x, p[i].y}); }
 };
@@ -29,6 +33,7 @@ static bool inSq(Pt c, float h, float x, float y, float a = 0) {
 }
 static bool black(const Arena &a, float x, float y) {
   if (inSq(a.start, a.startHalf, x, y) || inSq(a.box, a.half, x, y) || inSq(a.drop, a.half, x, y, a.dropAng)) return true;
+  for (auto &q : a.more) if (inSq(q, a.half, x, y)) return true;
   for (auto &s : a.lines) {
     if (x < fminf(s.x1, s.x2) - 15 || x > fmaxf(s.x1, s.x2) + 15 || y < fminf(s.y1, s.y2) - 15 || y > fmaxf(s.y1, s.y2) + 15) continue;
     float dx = s.x2 - s.x1, dy = s.y2 - s.y1, l = dx * dx + dy * dy;
@@ -71,6 +76,37 @@ static Arena homeTrack() {
   a.box = at(1478, 510); a.drop = at(1568, 1272); a.half = 50;
   return a;
 }
+// The figure in the guidelines, z mm per pixel. The figure has no dimensions, so z is a guess.
+static Arena figure(float z) {
+  Arena a; a.name = "whole task, figure x" + to_string(z).substr(0, 3); a.full = true;
+  auto at = [&](float px, float py) { return Pt{(309 - py) * z, (52 - px) * z}; };
+  vector<Pt> p = {at(52, 309), at(52, 90)};
+  for (int i = 1; i <= 24; i++) p.push_back(at(113 - 61 * cosf(i * PI_F / 24), 90 - 61 * sinf(i * PI_F / 24)));
+  for (Pt q : {at(174, 200), at(608, 200), at(608, 92), at(907, 92)}) p.push_back(q);
+  a.path(p);
+  a.path({at(749, 92), at(749, 309)});
+  a.path({at(677, 309), at(922, 309)});
+  a.path({at(841, 227), at(841, 390)});
+  a.path({at(307, 309), at(52, 309)});
+  a.box = at(907, 92); a.drop = at(922, 309); a.more = {at(841, 227), at(841, 390)};
+  auto wall = [&](vector<Pt> w) { for (size_t i = 1; i < w.size(); i++) a.walls.push_back({w[i-1].x, w[i-1].y, w[i].x, w[i].y}); };
+  wall({at(688, 271), at(507, 271), at(507, 338), at(472, 338), at(472, 271), at(291, 271)});
+  wall({at(688, 349), at(586, 349), at(586, 415), at(395, 415), at(395, 349), at(291, 349)});
+  a.crest[0] = at(248, 309).y; a.crest[1] = at(135, 309).y;
+  a.startHalf = 82; a.half = 50;
+  return a;
+}
+static float ray(const vector<Seg> &ws, float x, float y, float ang) {
+  float best = 9999, dx = cosf(ang), dy = sinf(ang);
+  for (auto &s : ws) {
+    float ex = s.x2 - s.x1, ey = s.y2 - s.y1, d = dx * ey - dy * ex;
+    if (fabsf(d) < 1e-6f) continue;
+    float t = ((s.x1 - x) * ey - (s.y1 - y) * ex) / d, u = ((s.x1 - x) * dy - (s.y1 - y) * dx) / d;
+    if (t > 0 && u >= 0 && u <= 1) best = fminf(best, t);
+  }
+  return best;
+}
+
 static vector<Arena> arenas() {
   vector<Arena> v = {official(1), official(-1)};
   Arena big = official(1); big.name = "10 cm squares"; big.half = 50; v.push_back(big);
@@ -94,10 +130,13 @@ static vector<Arena> arenas() {
     a.path({{700,0},{a.drop.x,0}});
     v.push_back(a);
   }
+  v.push_back(figure(4.6f)); v.push_back(figure(5.2f));
   return v;
 }
 
 static Brain b;
+static WallFollower follower;
+static Mission mission{b, follower};
 static float shift = 0;  // map error in mm put in sideways when leaving a square
 static float slipPc = 3;  // wheel slip while turning on the spot, percent, new for every turn
 static float pullDeg = 3;  // sideways pull while creeping, degrees per 100 mm; the encoders do not see it
@@ -130,6 +169,10 @@ static Result run(const Arena &a, unsigned seed, bool verbose) {
   b.trackFix = 1;
   b.uTurnDir = seed % 2 ? 1 : -1;  // turn back to the left or to the right
   b.begin();
+  b.full = a.full;
+  bool delivered = false, touched = false;
+  int side[2] = {-1, -1};
+  if (a.full) wallFront = clampF((a.walls[0].x1 - a.walls[5].x1) / 2 - 133, 20, 400);
   Mode last = M_IDLE, prevMode = M_IDLE, spinMode = M_IDLE, pullMode = M_IDLE; int lastN = 1;
   bool wrongLine = false;
   float spin = 1, twist = 0, pull = 0; const char *lastMsg = "";
@@ -143,7 +186,8 @@ static Result run(const Arena &a, unsigned seed, bool verbose) {
         float fx = 125 + (k & 1 ? 2 : -2), fy = lat + (k & 2 ? 2 : -2);
         float px = X + fx * cosf(T) - fy * sinf(T), py = Y + fx * sinf(T) + fy * cosf(T);
         bool under = !held && inSq(box, 35, px, py);  // a box on the floor hides the black
-        sum += under ? 100 : black(a, px, py) ? 950 : 50;
+        bool air = a.full && b.stage == S_FINAL && ((Y < a.crest[0] && py > a.crest[0] + 15) || (Y > a.crest[0] && Y < a.crest[1] && py > a.crest[1] + 15));
+        sum += air ? 950 : under ? 100 : black(a, px, py) ? 950 : 50;
       }
       ema[i] += 0.5f * (sum / 4 + rnd(25) - ema[i]);
       norm[i] = lroundf(clampF(ema[i], 0, 1000));
@@ -153,6 +197,12 @@ static Result run(const Arena &a, unsigned seed, bool verbose) {
       float dx = box.x - X, dy = box.y - Y;
       float f = dx * cosf(T) + dy * sinf(T), l = -dx * sinf(T) + dy * cosf(T);
       tof = held ? grabTof : f > 0 && fabsf(l) < 35 + 0.1f * f && f < 1000 ? f - 35 - TOF + rnd(4) : -1;
+      for (int k = 0; k < 3 && a.full; k++) {
+        float ox = k == 1 ? 133 : 60, oy = k == 1 ? 0 : k == 0 ? 50 : -50, d = 9999;
+        for (int m = -2; m <= 2; m++) d = fminf(d, ray(a.walls, X + ox * cosf(T) - oy * sinf(T), Y + ox * sinf(T) + oy * cosf(T), T + (1 - k) * PI_F / 2 + m * 5 * DEG));
+        float r = d > 1200 ? -1 : fmaxf(d + rnd(4), 0);
+        if (k == 1) { if (r >= 0 && (tof < 0 || r < tof)) tof = r; } else side[k / 2] = lroundf(r);
+      }
     }
     // true wheel travel this step, then what the encoders report
     float dl = vl * 0.005f, dr = vr * 0.005f;
@@ -168,7 +218,8 @@ static Result run(const Arena &a, unsigned seed, bool verbose) {
     float cl = truncf(fracL), cr = truncf(fracR); fracL -= cl; fracR -= cr;
     float ml = cl / 10.363f, mr = cr / 10.363f;
 
-    b.tick(norm, ml, mr, tof, fresh, 0.005f, ms);
+    int three[3] = {side[0], (int)lroundf(tof), side[1]};
+    mission.tick(norm, ml, mr, three, fresh ? 7 : 0, 0.005f, ms);
     if (verbose && (b.mode != last || b.msg != lastMsg)) {
       printf("  %6.1fs  %-18s %-28s x%6.0f y%6.0f th%5.0f   map error x%4.0f y%4.0f th%5.1f  node %d of %d\n", ms / 1000.0, MODE_NAME[b.mode], b.msg,
              X, Y, wrapA(T) / DEG, b.x - X, b.y - Y, wrapA(b.th - T) / DEG, b.curNode, b.nNodes);
@@ -186,7 +237,7 @@ static Result run(const Arena &a, unsigned seed, bool verbose) {
     prevMode = b.mode;
     if (verbose && b.lastWidth) { printf("           exit width %.0f at %.0f deg\n", b.lastWidth, wrapA(T) / DEG); b.lastWidth = 0; }
     if (verbose && b.nNodes != lastN) { lastN = b.nNodes; printf("  %6.1fs  NEW POINT %d (%.0f,%.0f), robot x%.0f y%.0f th%.0f, map error x%.0f y%.0f th%.1f, driven %.0f\n", ms / 1000.0, lastN - 1, b.node[lastN-1].x, b.node[lastN-1].y, X, Y, wrapA(T) / DEG, b.x - X, b.y - Y, wrapA(b.th - T) / DEG, b.sinceFix); }
-    float ul = pl.update(b.v - b.w * track / 2, ml, 0.005f), ur = pr.update(b.v + b.w * track / 2, mr, 0.005f);
+    float ul = pl.update(mission.v() - mission.w() * track / 2, ml, 0.005f), ur = pr.update(mission.v() + mission.w() * track / 2, mr, 0.005f);
     auto motor = [](float &sp, float u, float g) {
       float goal = fabsf(u) < 25 ? 0 : (fabsf(u) - 25) * 2.9f * g * (u > 0 ? 1 : -1);
       sp += (goal - sp) * 0.005f / 0.06f;
@@ -195,9 +246,20 @@ static Result run(const Arena &a, unsigned seed, bool verbose) {
 
     Pt jaw = {X + JAW * cosf(T), Y + JAW * sinf(T)};
     if (wasOpen && !b.jawOpen && b.armDown && !held && hypotf(jaw.x - box.x, jaw.y - box.y) < 15) held = true;
-    if (b.jawOpen && held) held = false;
+    if (b.jawOpen && held) { held = false; delivered = true; }
     if (held) box = jaw;
     wasOpen = b.jawOpen;
+    if (a.full) {
+      float qx[4] = {135, 135, -50, -50}, qy[4] = {65, -65, -65, 65}, wx[4], wy[4];
+      for (int k = 0; k < 4; k++) { wx[k] = X + qx[k] * cosf(T) - qy[k] * sinf(T); wy[k] = Y + qx[k] * sinf(T) + qy[k] * cosf(T); }
+      auto sd = [](float x1, float y1, float x2, float y2, float x, float y) { return (x2 - x1) * (y - y1) - (y2 - y1) * (x - x1); };
+      for (auto &s : a.walls) for (int k = 0; k < 4; k++) {
+        int j = (k + 1) % 4;
+        touched |= sd(s.x1, s.y1, s.x2, s.y2, wx[k], wy[k]) * sd(s.x1, s.y1, s.x2, s.y2, wx[j], wy[j]) < 0 &&
+                   sd(wx[k], wy[k], wx[j], wy[j], s.x1, s.y1) * sd(wx[k], wy[k], wx[j], wy[j], s.x2, s.y2) < 0;
+      }
+      if (touched) break;
+    }
     if (b.mode == M_IDLE) break;
   }
   if (verbose)
@@ -215,6 +277,12 @@ static Result run(const Arena &a, unsigned seed, bool verbose) {
                   to_string(open) + " open, " + b.msg, ms / 1000.0f, 0, twist / DEG};
   }
   float err = hypotf(box.x - a.drop.x, box.y - a.drop.y);
+  for (auto &q : a.more) err = fminf(err, hypotf(box.x - q.x, box.y - q.y));
+  if (a.full) {
+    bool home = inSq(a.start, a.startHalf, X, Y);
+    string bad = touched ? "HIT A WALL" : !delivered || err > 25 ? "box not delivered" : !home ? "not on the finish" : "";
+    return {b.finished && bad.empty(), bad + " / " + b.msg, ms / 1000.0f, err, twist / DEG};
+  }
   bool lost = wrongLine;
   bool ok = b.finished && err < 25 && !lost;
   return {ok, lost ? "TOOK THE WRONG LINE" : ms >= limit ? "time out" : b.msg, ms / 1000.0f, err, twist / DEG};

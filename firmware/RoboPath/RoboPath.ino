@@ -7,7 +7,8 @@
 // Button: press = start (after 1 s) / stop.  Hold during reset = Wi-Fi OFF (official runs).
 //
 // brain.h   decisions, map, pick and place (also runs in testing/sim on a PC)
-// wall.h    wall following for the maze (test button on the web page)
+// wall.h    wall following for the maze (has its own test button on the web page)
+// mission.h joins both for the full run
 // params.h  every tunable value
 // Core 1: sensors + decisions + motors (200 Hz).   Core 0: ToF + OLED + web page.
 
@@ -23,6 +24,7 @@
 #include <ESP32Encoder.h>
 #include "brain.h"
 #include "wall.h"
+#include "mission.h"
 #include "web_page.h"
 
 #if ESP_ARDUINO_VERSION_MAJOR < 3
@@ -50,6 +52,7 @@ const char *NVS_NS = "robopath2";
 enum App : uint8_t { IDLE, ARMED, RUN, CAL, MTEST };
 volatile App app = IDLE;
 const char *volatile msg = "Ready";
+volatile bool reqFull = false;
 volatile bool reqStart = false, reqStop = false, reqCal = false;
 volatile uint8_t reqTest = 0;  // 1 left, 2 right, 3 drive 1 m, 4 spin 5 turns, 5 wall following
 volatile uint8_t reqGrip = 0;  // 1 open, 2 close, 3 up, 4 down
@@ -61,14 +64,14 @@ volatile uint32_t workUs = 0;
 volatile int rawV[7], filtV[7], normV[7];
 volatile int outL = 0, outR = 0;
 volatile int tofMm[3] = {-1, -1, -1};  // left, front, right; -1 = nothing in range or no sensor
-volatile uint32_t frontSeq = 0;        // goes up with every new front reading
 volatile uint32_t tofSeq[3] = {0}, tofAt[3] = {0};  // readings so far, time of the last one
 volatile uint8_t tofOk = 0;
 
 int calMin[7], calMax[7];
 Brain brain;
 WallFollower wall;
-bool wallRun = false;  // RUN drives the wall follower instead of the brain
+Mission mission{brain, wall};
+bool wallRun = false;  // wall following test: RUN drives only the wall follower
 WheelPI piL, piR;
 ESP32Encoder encL, encR;
 
@@ -300,8 +303,8 @@ void handleRequests(uint8_t &testSide) {
     reqStop = false;
     stopRobot("Stopped");
   } else if (app == IDLE) {
-    if (reqStart) {
-      if (calOk) { brain.begin(); startRun(); }
+    if (reqStart || reqFull) {
+      if (calOk) { bool all = reqFull; brain.begin(); brain.full = all; startRun(); }
       else msg = "Calibrate first";
     } else if (reqCal) {
       for (int i = 0; i < 7; i++) { newMin[i] = 4095; newMax[i] = 0; }
@@ -328,6 +331,7 @@ void handleRequests(uint8_t &testSide) {
     }
   }
   reqStart = false;
+  reqFull = false;
   reqCal = false;
   reqTest = 0;
   reqGrip = 0;
@@ -335,7 +339,7 @@ void handleRequests(uint8_t &testSide) {
 
 void controlTask(void *) {
   TickType_t wake = xTaskGetTickCount();
-  uint32_t lastUs = micros(), seqSeen = 0, tofSeen[3] = {0}, faultL = 0, faultR = 0;
+  uint32_t lastUs = micros(), tofSeen[3] = {0}, faultL = 0, faultR = 0;
   int64_t lastL = 0, lastR = 0;
   uint8_t testSide = 0;
 
@@ -356,31 +360,27 @@ void controlTask(void *) {
 
     int norm[7];
     for (int i = 0; i < 7; i++) norm[i] = normV[i];
-    uint32_t seq = frontSeq;
-    brain.tick(norm, dL, dR, tofMm[1], seq != seqSeen, dt, millis());
-    seqSeen = seq;
-    if (wallRun) {
-      int mm[3];
-      uint8_t fresh = 0;
-      for (int i = 0; i < 3; i++) {
-        uint32_t q = tofSeq[i];
-        mm[i] = tofMm[i];
-        if (q != tofSeen[i]) fresh |= 1 << i;
-        tofSeen[i] = q;
-        if (wall.running && (int32_t)(millis() - tofAt[i]) > 300) wall.halt("Stopped: a ToF sensor went silent");
-      }
-      wall.tick(dL, dR, mm, fresh, dt, millis());
+    int mm[3];
+    uint8_t fresh = 0;
+    for (int i = 0; i < 3; i++) {
+      uint32_t q = tofSeq[i];
+      mm[i] = tofMm[i];
+      if (q != tofSeen[i]) fresh |= 1 << i;
+      tofSeen[i] = q;
+      if (wall.running && (int32_t)(millis() - tofAt[i]) > 300) wall.halt("Stopped: a ToF sensor went silent");
     }
+    if (wallRun) wall.tick(dL, dR, mm, fresh, dt, millis());
+    else mission.tick(norm, dL, dR, mm, fresh, dt, millis());
 
     uint32_t inState = millis() - stateAt;
     switch (app) {
       case ARMED:
-        if (inState > 1000) { brain.begin(); startRun(); }
+        if (inState > 1000) { brain.begin(); brain.full = btnFull > 0.5f; startRun(); }
         break;
       case RUN: {
         msg = wallRun ? wall.msg : brain.msg;
         if (wallRun ? !wall.running : brain.mode == M_IDLE) { stopRobot(msg); break; }
-        float rv = wallRun ? wall.v : brain.v, rw = wallRun ? wall.w : brain.w;
+        float rv = wallRun ? wall.v : mission.v(), rw = wallRun ? wall.w : mission.w();
         float tl = rv - rw * track / 2, tr = rv + rw * track / 2;
         motor(true, piL.update(tl, dL, dt));
         motor(false, piR.update(tr, dR, dt));
@@ -498,10 +498,9 @@ void tofRead() {
       lastOk[i] = millis();
       tofAt[i] = millis();
       tofSeq[i] = tofSeq[i] + 1;
-      if (i == 1) frontSeq = frontSeq + 1;
     } else if (millis() - lastOk[i] > 300 && tofMm[i] >= 0) {  // sensor went silent
       tofMm[i] = -1;
-      if (i == 1) frontSeq = frontSeq + 1;
+      tofSeq[i] = tofSeq[i] + 1;  // tofAt stays old: that is how a silent sensor is noticed
     }
   }
 }
@@ -657,6 +656,7 @@ void handleCmd() {
   if (c == "stop") { reqStop = true; server.send(200, "text/plain", "OK"); return; }
   if (app != IDLE) { server.send(409, "text/plain", "Stop the robot first"); return; }
   if (c == "start") reqStart = true;
+  else if (c == "full") reqFull = true;
   else if (c == "cal") reqCal = true;
   else if (c == "testL") reqTest = 1;
   else if (c == "testR") reqTest = 2;

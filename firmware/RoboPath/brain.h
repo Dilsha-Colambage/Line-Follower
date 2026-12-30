@@ -49,6 +49,7 @@ struct Node {
   float x, y;
   uint8_t n;
   Exit e[6];
+  bool tested = false;  // line end: already checked for the maze
 };
 // th10 = 0.1 degrees. flags: 1 = carrying the box, 2 = turning on the spot
 struct Trail { int16_t x, y, th10; uint8_t mask, flags; };
@@ -56,9 +57,12 @@ struct Trail { int16_t x, y, th10; uint8_t mask, flags; };
 const int MAX_NODES = 60;
 const int MAX_TRAIL = 3000;  // one point per cm: 30 m
 
-enum Mode : uint8_t { M_IDLE, M_LEAVE, M_FOLLOW, M_CREEP, M_ADVANCE, M_SCAN, M_TURN, M_VERIFY, M_GAP, M_RECOVER, M_PICK, M_DROP, M_TEST };
+enum Mode : uint8_t { M_IDLE, M_LEAVE, M_FOLLOW, M_CREEP, M_ADVANCE, M_SCAN, M_TURN, M_VERIFY, M_GAP, M_RECOVER, M_PICK, M_DROP, M_TEST, M_ENTER, M_MAZE, M_FINISH };
+// Full run: line and box -> way to the maze -> maze and line to the finish
+enum Stage : uint8_t { S_BOX, S_TOMAZE, S_FINAL };
 const char *const MODE_NAME[] = {"IDLE", "LEAVING START", "FOLLOWING", "CHECKING JUNCTION", "TO JUNCTION", "LOOKING AROUND", "TURNING", "CHECKING EXIT",
-                                 "CROSSING GAP", "SEARCHING", "PICKING UP", "PLACING", "TEST MOVE"};
+                                 "CROSSING GAP", "SEARCHING", "PICKING UP", "PLACING", "TEST MOVE",
+                                 "LOOKING FOR MAZE", "MAZE", "TO THE FINISH"};
 
 struct Brain {
   // outputs
@@ -67,6 +71,9 @@ struct Brain {
   Mode mode = M_IDLE;
   const char *msg = "Ready";
   bool carrying = false, finished = false;
+  bool full = false;           // go on to the maze and the finish after placing the box
+  Stage stage = S_BOX;
+  float sideL = -1, sideR = -1;  // side ToF in mm, -1 = nothing in range
   // pose, map
   float x = 0, y = 0, th = 0, pos = 0;
   Node node[MAX_NODES];
@@ -262,7 +269,7 @@ struct Brain {
       if (nNodes >= MAX_NODES) return -1;
       idx = nNodes;
       Node &k = node[idx];
-      k.type = type; k.x = nx; k.y = ny; k.n = 0;
+      k.type = type; k.x = nx; k.y = ny; k.n = 0; k.tested = false;
       for (int j = 0; j < nd; j++) k.e[k.n++] = {wrapA(dirs[j]), -1, 0, false, (uint8_t)(type != N_JUNCTION ? 0 : cleanRead ? 1 : roughRead ? 2 : 0)};
       nNodes = nNodes + 1;
     }
@@ -297,8 +304,13 @@ struct Brain {
     return best;
   }
 
-  // First exit of the shortest known way from n to the drop square (or an untried exit).
-  int route(int n, bool toDrop) const {
+  // First exit of the shortest known way from n to the drop square, an untried exit or a line end
+  // that may be the maze.
+  enum Goal : uint8_t { G_UNTRIED, G_DROP, G_MAZE };
+  bool isGoal(int k, Goal g) const {
+    return g == G_DROP ? k == dropNode : g == G_MAZE ? node[k].type == N_END && !node[k].tested : untried(k) >= 0;
+  }
+  int route(int n, Goal g) const {
     int8_t from[MAX_NODES];
     uint8_t queue[MAX_NODES];
     memset(from, -1, sizeof(from));
@@ -307,7 +319,7 @@ struct Brain {
     queue[tail++] = n;
     while (head < tail) {
       int k = queue[head++];
-      if (k != n && (toDrop ? k == dropNode : untried(k) >= 0)) return from[k];
+      if (k != n && isGoal(k, g)) return from[k];
       for (int i = 0; i < node[k].n; i++) {
         int t = node[k].e[i].to;
         if (t < 0 || node[k].e[i].dead || from[t] != -1) continue;
@@ -322,15 +334,24 @@ struct Brain {
   void decide() {
     Node &k = node[curNode];
     int cameBy = curExit, e = -1;
-    if (carrying && dropNode >= 0) e = route(curNode, true);
+    if (stage == S_TOMAZE) {
+      if (isGoal(curNode, G_MAZE)) {  // the line stops here: are there walls ahead?
+        k.tested = true;
+        enter(M_ENTER);
+        msg = "Line end: looking for walls";
+        return;
+      }
+      e = route(curNode, G_MAZE);
+    }
+    if (carrying && dropNode >= 0) e = route(curNode, G_DROP);
     if (e < 0) e = untried(curNode);
-    if (e < 0) e = route(curNode, false);
+    if (e < 0) e = route(curNode, G_UNTRIED);
     if (e < 0) {  // nothing left: give exits that seemed to be missing another chance
       for (int i = 0; i < nNodes; i++)
         for (int j = 0; j < node[i].n; j++)
           if (node[i].e[j].dead) { node[i].e[j].dead = false; node[i].e[j].used = 0; }
       e = untried(curNode);
-      if (e < 0) e = route(curNode, false);
+      if (e < 0) e = route(curNode, G_UNTRIED);
     }
     if (e < 0) {  // everything known is explored: use the least driven way
       int least = 1000;
@@ -796,8 +817,84 @@ struct Brain {
       case 2: if (waited(servoMs)) { jawOpen = true; msg = "Releasing"; next(); } break;
       case 3: if (waited(servoMs)) { carrying = false; holdTh = th; next(); } break;
       case 4: if (driveTo(-dropClear, creepSpd)) { armDown = false; jawOpen = false; next(); } break;
-      case 5: if (waited(servoMs)) { finished = true; halt("Box delivered"); } break;
+      case 5:
+        if (!waited(servoMs)) break;
+        if (!full) { finished = true; halt("Box delivered"); break; }
+        stage = S_TOMAZE;
+        leaveDrop();
+        break;
+      case 6: {  // straight back (or on) to the junction next to the square
+        float f = (jx - x) * cosf(th) + (jy - y) * sinf(th);
+        if (fabsf(f) > 2) { straight((f > 0 ? 1 : -1) * fminf(creepSpd, sqrtf(accel * fabsf(f)) + 15)); break; }
+        set(0, 0);
+        int t = node[curNode].e[curExit].to;
+        useNode(t, dropExit);
+        break;
+      }
     }
+  }
+  int dropExit = 0;
+  // Reversing may have taken the wheels past the junction, so go to it by map before turning.
+  void leaveDrop() {
+    int t = node[curNode].e[curExit].to;
+    bool bends = false;
+    for (int i = 0; i < nBends; i++) {
+      const Bend &q = bend[i];
+      bends |= (q.a == curNode && q.ea == curExit) || (q.b == curNode && q.eb == curExit);
+    }
+    if (t >= 0 && node[t].type == N_JUNCTION && !bends) {
+      float dx = node[t].x - x, dy = node[t].y - y;
+      int b = -1;
+      for (int i = 0; i < node[t].n; i++) if (node[t].e[i].to == curNode) b = i;
+      if (b >= 0 && fabsf(dx * cosf(th) + dy * sinf(th)) < 250 && fabsf(-dx * sinf(th) + dy * cosf(th)) < 60) {
+        dropExit = b;
+        jx = node[t].x;
+        jy = node[t].y;
+        holdTh = th;
+        msg = "Back to the junction";
+        next();
+        return;
+      }
+    }
+    decide();
+  }
+
+  // ---- after the box: maze and finish
+  float wallD = 0, whiteD = 0, clearRun = 0;
+  void enterMaze() {
+    if (step == 0) { wallD = 0; next(); }
+    if (step == 1) {
+      straight(creepSpd);
+      bool both = sideL > 0 && sideL < 400 && sideR > 0 && sideR < 400;
+      wallD = both ? wallD + ds : 0;
+      if (wallD > 20) { enter(M_MAZE); msg = "In the maze"; return; }
+      if (s > 350) { msg = "No walls here: going back"; next(); }
+    } else if (driveTo(-350, creepSpd)) decide();
+  }
+  // Called when the maze is over. seen = the line is under the sensors.
+  void afterMaze(bool lineSeen) {
+    stage = S_FINAL;
+    if (lineSeen) follow("Line found: to the finish");
+    else { enter(M_FINISH); msg = "Looking for the line"; }
+  }
+  // Last part. On top of the ramp the sensors hang in the air, which looks white or all black.
+  // So go straight on: if the line comes back it was the ramp. Black for endMm, or black and
+  // then nothing, is the finish square.
+  void enterFinish() {
+    float h = holdTh;
+    enter(M_FINISH);
+    holdTh = h;
+    msg = "Ramp top or finish?";
+  }
+  void finish() {
+    if (step == 0) { sqRun = whiteD = clearRun = 0; next(); }
+    straight(creepSpd);
+    clearRun = isClear() ? clearRun + ds : 0;
+    whiteD = count ? 0 : whiteD + ds;
+    if (middle5() >= 4) sqRun += ds;
+    if (clearRun > 12) { follow("Line again"); return; }
+    if (sqRun >= endMm || (sqRun > sqMm + 20 && whiteD > 15)) { finished = true; halt("Finished: all tasks done"); }
+    else if (whiteD > 400) halt("Stopped: no line after the maze");
   }
 
   // ---- main step
@@ -811,6 +908,8 @@ struct Brain {
     runId = runId + 1;
     curNode = curExit = dropNode = -1;
     carrying = finished = armDown = jawOpen = false;
+    stage = S_BOX;
+    full = false;  // set it after begin()
     seen = 0;
     boxDist = 9999;
     v = w = 0;
@@ -882,10 +981,15 @@ struct Brain {
         break;
 
       case M_FOLLOW:
-        if (!carrying && seen >= 4 && count && !wide() && fabsf(pos) < 2 * irPitch) {
+        if (stage == S_BOX && !carrying && seen >= 4 && count && !wide() && fabsf(pos) < 2 * irPitch) {
           enter(M_PICK);
           set(0, 0);
           msg = "Box seen";
+          break;
+        }
+        if (stage == S_FINAL && (!count || wide())) {
+          holdTh = lineTh();
+          enterFinish();
           break;
         }
         if (!count) {
@@ -909,7 +1013,7 @@ struct Brain {
         holdTh = th;
         linePos = pos;
         // something ahead may be the box: be slow enough to stop in front of it
-        steer(!carrying && boxDist < pickTof + 150 ? fminf(baseSpd, creepSpd) : baseSpd);
+        steer(stage == S_FINAL ? rampSpd : stage == S_BOX && !carrying && boxDist < pickTof + 150 ? fminf(baseSpd, creepSpd) : baseSpd);
         snapHeading();
         lineAdd();
         break;
@@ -1016,6 +1120,9 @@ struct Brain {
 
       case M_PICK: pick(); break;
       case M_DROP: drop(); break;
+      case M_ENTER: enterMaze(); break;
+      case M_MAZE: v = w = 0; return;  // mission.h drives with the wall follower
+      case M_FINISH: finish(); break;
 
       case M_TEST:
         if (step == 0) { if (driveTo(testGoal, 150)) halt("Drove 1 m by encoders"); }

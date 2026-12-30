@@ -79,6 +79,7 @@ int main(int argc, char **argv) {
       bool hit = false;
       const char *last = "";
       f.begin();
+      const uint32_t t0 = 5000000;  // the robot has been on for a while
       uint32_t ms = 0;
       for (; ms < 120000 && f.running && !hit; ms += 5) {
         uint8_t fresh = 0;
@@ -94,7 +95,7 @@ int main(int argc, char **argv) {
         T += (dr - dl) / track * spin + pull * ds;
         X += ds * cosf(T);
         Y += ds * sinf(T);
-        f.tick(dl * sL, dr * sR, tof, fresh, 0.005f, ms);
+        f.tick(dl * sL, dr * sR, tof, fresh, 0.005f, t0 + ms);
         float ul = pl.update(f.v - f.w * track / 2, dl * sL, 0.005f), ur = pr.update(f.v + f.w * track / 2, dr * sR, 0.005f);
         auto motor = [](float &sp, float u, float g) {
           float goal = fabsf(u) < 25 ? 0 : (fabsf(u) - 25) * 2.9f * g * (u > 0 ? 1 : -1);

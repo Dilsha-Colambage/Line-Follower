@@ -1,6 +1,6 @@
 # Firmware
 
-- `RoboPath/` is the main sketch: line following, junction map, pick and place, live map page. The maze and ramp stages are not written yet.
+- `RoboPath/` is the main sketch: line following, junction map, pick and place, maze, ramp and finish, live map page.
 - `LineFollowTest/` is the earlier line-following test sketch, kept as a reference.
 
 Both need an ESP32-S3 with **Arduino core 3.x or newer**. For PlatformIO, open the repository folder: `platformio.ini` builds `RoboPath/` with core 4.0 and fetches the libraries.
@@ -12,7 +12,8 @@ Libraries: `ESP32Encoder`, `Adafruit VL53L0X`, `Adafruit SSD1306`. Flash through
 | File | Contents |
 | --- | --- |
 | `brain.h` | Decisions: line following, junctions, map, pick and place. No Arduino code. |
-| `wall.h` | Wall following with the ToF sensors (test) |
+| `wall.h` | Wall following with the ToF sensors |
+| `mission.h` | Joins line, box, maze and finish for the full run |
 | `params.h` | Every tunable value |
 | `RoboPath.ino` | Pins, sensors, motors, servos, tasks, web server |
 | `web_page.h` | Tuning page with the live map |
@@ -50,9 +51,21 @@ Gripper, once fitted: set the four servo angles first, then switch on "Gripper f
 
 Official runs: hold the button during reset to keep Wi-Fi off. The map still works.
 
+## Full run
+
+**Full run** on the web page, or the button on the robot, does every task in order. **Line + box** stops after placing the box.
+
+1. Line, box and drop square as above.
+2. Back to the junction, then to the places where a line simply ends. There it creeps on up to 350 mm. Walls on both sides = the maze. No walls = it goes back and tries the next one.
+3. Maze: see the wall following test below. The maze is over when a line is seen again, or when the walls end.
+4. Along the line and over the ramp ("Speed after the maze"). On top of the ramp the sensors hang in the air, so the robot goes straight on when it sees all black or nothing. If the line comes back, it was the ramp.
+5. Finish: black for 190 mm, or a black square with nothing after it.
+
+If the button should only do line + box, switch off "Button on the robot starts the full run".
+
 ## Wall following test
 
-`wall.h` follows walls with the three ToF sensors. It is a test for now: the main run does not use it yet. It needs no IR calibration.
+`wall.h` follows walls with the three ToF sensors. The test needs no IR calibration.
 
 1. Put the robot in the middle of a corridor facing a wall, with its **wheels** where it should turn. Read "ToF front" on the web page and enter it as "Turn when front wall is at".
 2. Put it between two walls at the start and press **Wall following**. It measures the corridor, stays in the middle, and at a front wall turns 90 degrees to the open side.

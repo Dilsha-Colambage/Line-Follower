@@ -9,7 +9,7 @@
 
 struct WallFollower {
   float v = 0, w = 0;  // wanted speed mm/s and turn rate rad/s
-  bool running = false;
+  bool running = false, wallsEnded = false;
   const char *msg = "Ready";
   int turns = 0;
 
@@ -22,14 +22,18 @@ struct WallFollower {
     turns = near = 0;
     for (int i = 0; i < 3; i++) got[i] = 0;
     running = true;
+    wallsEnded = false;
+    first = true;  // the clock is only known at the next tick
     enter(LOOK, "Looking for walls");
   }
+  bool driving() const { return running && step == DRIVE; }
   void halt(const char *why) { v = w = 0; running = false; msg = why; }
 
   // dL, dR: wheel travel in mm. tof: left, front, right in mm, -1 = nothing in range.
   // fresh: bit i is set when tof[i] is a new reading.
   void tick(float dL, float dR, const int *tof, uint8_t fresh, float dt, uint32_t ms) {
     now = ms;
+    if (first) { since = ms; first = false; }
     if (!running) { v = w = 0; return; }
     float ds = (dL + dR) / 2, wantV = 0, wantW = 0;
     th = wrapA(th + (dR - dL) / track);
@@ -59,7 +63,7 @@ struct WallFollower {
           if (L > R) l = false; else r = false;
         }
         open = l || r || F < 2 * openAt ? 0 : open + ds;
-        if (open > wallOut) { halt("No walls left: end of the maze"); break; }
+        if (open > wallOut) { wallsEnded = true; halt("No walls left: end of the maze"); break; }
         // off > 0: too far to the right
         float off = l && r ? (L - R) / 2 : l ? L - gap : r ? gap - R : 0;
         off = clampF(off, -80, 80);
@@ -137,6 +141,7 @@ struct WallFollower {
   float dist[3] = {FAR, FAR, FAR}, hist[3][3], open = 0, sumL = 0, sumR = 0;
   int got[3] = {0}, near = 0, nL = 0, nR = 0, dir = 1;
   uint32_t now = 0, since = 0;
+  bool first = true;
 
   void enter(Step s, const char *m) { step = s; msg = m; since = now; }
   static float median(const float *a) {

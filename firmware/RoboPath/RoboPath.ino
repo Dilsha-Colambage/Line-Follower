@@ -52,7 +52,6 @@ const char *NVS_NS = "robopath2";
 enum App : uint8_t { IDLE, ARMED, RUN, CAL, MTEST };
 volatile App app = IDLE;
 const char *volatile msg = "Ready";
-volatile bool reqFull = false;
 volatile bool reqStart = false, reqStop = false, reqCal = false;
 volatile uint8_t reqTest = 0;  // 1 left, 2 right, 3 drive 1 m, 4 spin 5 turns, 5 wall following
 volatile uint8_t reqGrip = 0;  // 1 open, 2 close, 3 up, 4 down
@@ -303,8 +302,8 @@ void handleRequests(uint8_t &testSide) {
     reqStop = false;
     stopRobot("Stopped");
   } else if (app == IDLE) {
-    if (reqStart || reqFull) {
-      if (calOk) { bool all = reqFull; brain.begin(); brain.full = all; startRun(); }
+    if (reqStart) {
+      if (calOk) { brain.begin(); brain.full = allTasks > 0.5f; startRun(); }
       else msg = "Calibrate first";
     } else if (reqCal) {
       for (int i = 0; i < 7; i++) { newMin[i] = 4095; newMax[i] = 0; }
@@ -331,7 +330,6 @@ void handleRequests(uint8_t &testSide) {
     }
   }
   reqStart = false;
-  reqFull = false;
   reqCal = false;
   reqTest = 0;
   reqGrip = 0;
@@ -375,7 +373,7 @@ void controlTask(void *) {
     uint32_t inState = millis() - stateAt;
     switch (app) {
       case ARMED:
-        if (inState > 1000) { brain.begin(); brain.full = btnFull > 0.5f; startRun(); }
+        if (inState > 1000) { brain.begin(); brain.full = allTasks > 0.5f; startRun(); }
         break;
       case RUN: {
         msg = wallRun ? wall.msg : brain.msg;
@@ -611,7 +609,7 @@ void sendMap() {
   int nn = brain.nNodes;
   for (int i = 0; i < nn; i++) {
     const Node &k = brain.node[i];
-    snprintf(b, sizeof(b), "%s[%d,%d,%d,[", i ? "," : "", k.type, (int)k.x, (int)k.y);
+    snprintf(b, sizeof(b), "%s[%d,%d,%d,[", i ? "," : "", k.maze ? 5 : k.type, (int)k.x, (int)k.y);
     s += b;
     for (int j = 0; j < k.n; j++) {
       snprintf(b, sizeof(b), "%s%.2f,%d", j ? "," : "", k.e[j].dir, k.e[j].dead ? 2 : k.e[j].used ? 1 : 0);
@@ -656,7 +654,6 @@ void handleCmd() {
   if (c == "stop") { reqStop = true; server.send(200, "text/plain", "OK"); return; }
   if (app != IDLE) { server.send(409, "text/plain", "Stop the robot first"); return; }
   if (c == "start") reqStart = true;
-  else if (c == "full") reqFull = true;
   else if (c == "cal") reqCal = true;
   else if (c == "testL") reqTest = 1;
   else if (c == "testR") reqTest = 2;
@@ -715,7 +712,7 @@ void handleWifi() {
 
 void webTask(void *) {
   netBegin();
-  server.on("/", HTTP_GET, [] { server.send_P(200, "text/html", PAGE); });
+  server.on("/", HTTP_GET, [] { server.sendHeader("Cache-Control", "no-store"); server.send_P(200, "text/html", PAGE); });
   server.on("/params", HTTP_GET, sendParams);
   server.on("/data", HTTP_GET, sendData);
   server.on("/map", HTTP_GET, sendMap);

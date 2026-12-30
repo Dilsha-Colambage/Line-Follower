@@ -49,7 +49,8 @@ struct Node {
   float x, y;
   uint8_t n;
   Exit e[6];
-  bool tested = false;  // line end: already checked for the maze
+  bool tested = false;  // line end: already tried as the way into the maze
+  bool maze = false;    // line end: walls seen on both sides
 };
 // th10 = 0.1 degrees. flags: 1 = carrying the box, 2 = turning on the spot
 struct Trail { int16_t x, y, th10; uint8_t mask, flags; };
@@ -269,7 +270,7 @@ struct Brain {
       if (nNodes >= MAX_NODES) return -1;
       idx = nNodes;
       Node &k = node[idx];
-      k.type = type; k.x = nx; k.y = ny; k.n = 0; k.tested = false;
+      k.type = type; k.x = nx; k.y = ny; k.n = 0; k.tested = k.maze = false;
       for (int j = 0; j < nd; j++) k.e[k.n++] = {wrapA(dirs[j]), -1, 0, false, (uint8_t)(type != N_JUNCTION ? 0 : cleanRead ? 1 : roughRead ? 2 : 0)};
       nNodes = nNodes + 1;
     }
@@ -308,7 +309,11 @@ struct Brain {
   // that may be the maze.
   enum Goal : uint8_t { G_UNTRIED, G_DROP, G_MAZE };
   bool isGoal(int k, Goal g) const {
-    return g == G_DROP ? k == dropNode : g == G_MAZE ? node[k].type == N_END && !node[k].tested : untried(k) >= 0;
+    return g == G_DROP ? k == dropNode : g == G_MAZE ? node[k].type == N_END && !node[k].tested && (node[k].maze || !mazeKnown()) : untried(k) >= 0;
+  }
+  bool mazeKnown() const {
+    for (int i = 0; i < nNodes; i++) if (node[i].maze && !node[i].tested) return true;
+    return false;
   }
   int route(int n, Goal g) const {
     int8_t from[MAX_NODES];
@@ -333,6 +338,8 @@ struct Brain {
   // Choose the way on from the node we are at. The axle is on it already.
   void decide() {
     Node &k = node[curNode];
+    if (k.type == N_END && endWalls > 15) k.maze = true;
+    endWalls = 0;
     int cameBy = curExit, e = -1;
     if (stage == S_TOMAZE) {
       if (isGoal(curNode, G_MAZE)) {  // the line stops here: are there walls ahead?
@@ -448,6 +455,7 @@ struct Brain {
     looked = backKnown = cleanRead = roughRead = goesOn = haveRead = false;
     enter(M_CREEP);
     holdTh = creepTh = h;
+    endWalls = 0;
     sqRun = wideFrom = wideTo = lastMid = clearD = lostRun = 0;
     midPos = clampF(linePos, -20, 20);
     for (int i = 0; i < 7; i++) blackFrom7[i] = blackTo[i] = blackLen[i] = 0;
@@ -860,14 +868,15 @@ struct Brain {
   }
 
   // ---- after the box: maze and finish
+  bool bothWalls() const { return sideL > 0 && sideL < wallSee && sideR > 0 && sideR < wallSee; }
+  float endWalls = 0;  // mm driven between two walls while checking a line end
   float wallD = 0, whiteD = 0, clearRun = 0;
   void enterMaze() {
     if (step == 0) { wallD = 0; next(); }
     if (step == 1) {
       straight(creepSpd);
-      bool both = sideL > 0 && sideL < 400 && sideR > 0 && sideR < 400;
-      wallD = both ? wallD + ds : 0;
-      if (wallD > 20) { enter(M_MAZE); msg = "In the maze"; return; }
+      wallD = bothWalls() ? wallD + ds : 0;
+      if (wallD > 20) { node[curNode].maze = true; enter(M_MAZE); msg = "In the maze"; return; }
       if (s > 350) { msg = "No walls here: going back"; next(); }
     } else if (driveTo(-350, creepSpd)) decide();
   }
@@ -1021,6 +1030,7 @@ struct Brain {
       case M_CREEP: creep(); break;
 
       case M_ADVANCE: {  // drive the axle onto (jx, jy), forwards or backwards
+        if (bothWalls()) endWalls += fabsf(ds);
         if (step == 10) {  // turn to the wanted heading first
           float d = wrapA(holdTh - th);
           if (fabsf(d) > 2 * DEG) { set(0, clampF(4 * d, -1.6f, 1.6f) + (d > 0 ? 0.15f : -0.15f)); break; }
@@ -1095,6 +1105,7 @@ struct Brain {
       case M_VERIFY: verify(); break;
 
       case M_GAP:
+        endWalls = step == 0 ? 0 : bothWalls() ? endWalls + ds : endWalls;
         straight(creepSpd);
         lostD = count ? lostD + ds : 0;
         if (step == 0) { lostD = 0; step = 1; }

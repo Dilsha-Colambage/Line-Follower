@@ -20,6 +20,7 @@ struct Arena {
   bool noBox = false;  // explore only: passes if the map ends up with the right points
   vector<Seg> walls;
   vector<Pt> more;      // further squares the box may go to
+  Pt finish = {99999, 0};  // finish square, if it is not the start square
   bool full = false;    // whole task: box, maze, ramp, finish on the start square
   float crest[2] = {0, 0};  // y of the two ramp tops, driven towards +y
   float dropAng = 0;  // drop square lies along its line
@@ -33,6 +34,7 @@ static bool inSq(Pt c, float h, float x, float y, float a = 0) {
 }
 static bool black(const Arena &a, float x, float y) {
   if (inSq(a.start, a.startHalf, x, y) || inSq(a.box, a.half, x, y) || inSq(a.drop, a.half, x, y, a.dropAng)) return true;
+  if (a.full && inSq(a.finish, a.startHalf, x, y)) return true;
   for (auto &q : a.more) if (inSq(q, a.half, x, y)) return true;
   for (auto &s : a.lines) {
     if (x < fminf(s.x1, s.x2) - 15 || x > fmaxf(s.x1, s.x2) + 15 || y < fminf(s.y1, s.y2) - 15 || y > fmaxf(s.y1, s.y2) + 15) continue;
@@ -96,6 +98,23 @@ static Arena figure(float z) {
   a.startHalf = 82; a.half = 50;
   return a;
 }
+// Like the team's track of 30 Dec 2026: the robot passes the maze entrance before it finds the drop square.
+static Arena mazeFirst(float w) {  // w = corridor width
+  Arena a; a.name = "maze seen before the drop, " + to_string((int)w) + " mm"; a.full = true;
+  a.path({{0, 0}, {600, 0}});
+  a.path({{350, 0}, {350, 1000}});
+  a.path({{180, 800}, {650, 800}});
+  a.box = {600, 0}; a.drop = {650, 800};
+  float c = 350, h = w / 2, y = 1030;
+  auto wall = [&](vector<Pt> p) { for (size_t i = 1; i < p.size(); i++) a.walls.push_back({p[i-1].x, p[i-1].y, p[i].x, p[i].y}); };
+  wall({{c + h, y}, {c + h, y + 2.2f * w}, {c - h * 0.7f, y + 2.2f * w}, {c - h * 0.7f, y + 2.6f * w}, {c + h, y + 2.6f * w}, {c + h, y + 4.8f * w}});
+  wall({{c - h, y}, {c - h, y + 1.2f * w}, {c - h * 0.7f - w, y + 1.2f * w}, {c - h * 0.7f - w, y + 3.6f * w}, {c - h, y + 3.6f * w}, {c - h, y + 4.8f * w}});
+  float l = y + 4.6f * w;
+  a.path({{c, l}, {c, l + 1100}});
+  a.finish = {c, l + 1100}; a.startHalf = 82; a.half = 50;
+  a.crest[0] = l + 350; a.crest[1] = l + 700;
+  return a;
+}
 static float ray(const vector<Seg> &ws, float x, float y, float ang) {
   float best = 9999, dx = cosf(ang), dy = sinf(ang);
   for (auto &s : ws) {
@@ -130,7 +149,7 @@ static vector<Arena> arenas() {
     a.path({{700,0},{a.drop.x,0}});
     v.push_back(a);
   }
-  v.push_back(figure(4.6f)); v.push_back(figure(5.2f));
+  v.push_back(figure(4.6f)); v.push_back(figure(5.2f)); v.push_back(mazeFirst(360)); v.push_back(mazeFirst(420));
   return v;
 }
 
@@ -172,7 +191,7 @@ static Result run(const Arena &a, unsigned seed, bool verbose) {
   b.full = a.full;
   bool delivered = false, touched = false;
   int side[2] = {-1, -1};
-  if (a.full) wallFront = clampF((a.walls[0].x1 - a.walls[5].x1) / 2 - 133, 20, 400);
+  if (a.full) wallFront = clampF((fabsf(a.walls[0].x1 - a.walls[5].x1)) / 2 - 133, 20, 400);
   Mode last = M_IDLE, prevMode = M_IDLE, spinMode = M_IDLE, pullMode = M_IDLE; int lastN = 1;
   bool wrongLine = false;
   float spin = 1, twist = 0, pull = 0; const char *lastMsg = "";
@@ -264,6 +283,7 @@ static Result run(const Arena &a, unsigned seed, bool verbose) {
   }
   if (verbose)
     for (int i = 0; i < b.nNodes; i++) {
+      if (b.node[i].maze) printf("  MAZE entrance:\n");
       printf("  point %d type %d at %5.0f,%5.0f exits:", i, b.node[i].type, b.node[i].x, b.node[i].y);
       for (int j = 0; j < b.node[i].n; j++) printf("  %.0f->%d", b.node[i].e[j].dir / DEG, b.node[i].e[j].to);
       printf("\n");
@@ -279,7 +299,7 @@ static Result run(const Arena &a, unsigned seed, bool verbose) {
   float err = hypotf(box.x - a.drop.x, box.y - a.drop.y);
   for (auto &q : a.more) err = fminf(err, hypotf(box.x - q.x, box.y - q.y));
   if (a.full) {
-    bool home = inSq(a.start, a.startHalf, X, Y);
+    bool home = inSq(a.finish.x < 9999 ? a.finish : a.start, a.startHalf, X, Y);
     string bad = touched ? "HIT A WALL" : !delivered || err > 25 ? "box not delivered" : !home ? "not on the finish" : "";
     return {b.finished && bad.empty(), bad + " / " + b.msg, ms / 1000.0f, err, twist / DEG};
   }

@@ -10,7 +10,7 @@ float sqMm, gapMm, mergeMm;
 float quickJn, readJn, circle;
 float pickTof, grabTof, confMm, needSq, dropBack, dropClear;
 float wallSpd, wallKp, wallAuto, wallAng, wallGap, wallMax, wallFront, wallOut;
-float btnFull, rampSpd, endMm;
+float allTasks, wallSee, rampSpd, endMm;
 float gripOn, gOpen, gClose, aUp, aDown, servoSpd, servoMs;
 
 struct Param {
@@ -77,7 +77,8 @@ Param P[] = {
   {"wallFront","Wall following", "Turn when front wall is at (mm)", &wallFront, 60, 20, 400, 5},
   {"wallOut", "Wall following", "Stop after no walls for (mm)", &wallOut, 400, 100, 2000, 50},
 
-  {"btnFull", "Full run", "Button on the robot starts the full run", &btnFull, 1, 0, 1, 1},
+  {"allTasks","Full run", "All tasks (off = stop after the box)", &allTasks, 1, 0, 1, 1},
+  {"wallSee", "Full run", "Maze = walls on both sides within (mm)", &wallSee, 400, 100, 1000, 10},
   {"rampSpd", "Full run", "Speed after the maze, ramp (mm/s)", &rampSpd, 150, 60, 400, 5},
   {"endMm",   "Full run", "Finish = black for this long (mm)", &endMm, 190, 130, 400, 5},
 

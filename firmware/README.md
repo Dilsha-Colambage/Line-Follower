@@ -53,15 +53,13 @@ Official runs: hold the button during reset to keep Wi-Fi off. The map still wor
 
 ## Full run
 
-**Full run** on the web page, or the button on the robot, does every task in order. **Line + box** stops after placing the box.
+**Start** on the web page, or the button on the robot, does every task in order. Switch off **All tasks** to stop after placing the box.
 
 1. Line, box and drop square as above.
-2. Back to the junction, then to the places where a line simply ends. There it creeps on up to 350 mm. Walls on both sides = the maze. No walls = it goes back and tries the next one.
+2. Back to the junction, then to the maze. The robot already checks every line end for walls on both sides while it looks for the squares, and marks the maze as M on the map. If it has not seen the maze yet, it tries the line ends one by one and creeps on up to 350 mm there.
 3. Maze: see the wall following test below. The maze is over when a line is seen again, or when the walls end.
 4. Along the line and over the ramp ("Speed after the maze"). On top of the ramp the sensors hang in the air, so the robot goes straight on when it sees all black or nothing. If the line comes back, it was the ramp.
 5. Finish: black for 190 mm, or a black square with nothing after it.
-
-If the button should only do line + box, switch off "Button on the robot starts the full run".
 
 ## Wall following test
 

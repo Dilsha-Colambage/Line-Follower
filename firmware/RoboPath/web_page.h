@@ -21,7 +21,8 @@ header{position:sticky;top:0;z-index:2;background:var(--card);border-bottom:1px 
 #msg{color:var(--mut);font-size:13px}
 button{font:inherit;font-weight:600;min-height:44px;padding:0 14px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer}
 button:focus-visible,input:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
-#full{background:#0b6e5b;color:#fff;border-color:#0b6e5b}
+#go{background:#0b6e5b;color:#fff;border-color:#0b6e5b}
+.all{display:flex;gap:6px;align-items:center;font-weight:600;min-height:44px}
 @media(max-width:480px){.top{flex-wrap:wrap}.stat{flex-basis:100%}.top button{flex:1}}
 #stop{background:#b3261e;color:#fff;border-color:#b3261e;min-width:84px}
 main{max-width:1000px;margin:auto;padding:14px;display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(300px,1fr))}
@@ -49,13 +50,13 @@ input[type=checkbox]{width:24px;height:24px;justify-self:end;accent-color:var(--
 <body>
 <header><div class="in top">
   <div class="stat"><div id="st">Connecting</div><div id="msg" role="status"></div></div>
-  <button id="full">Full run</button><button id="go">Line + box</button><button id="stop">STOP</button>
+  <label class="all"><input type="checkbox" id="all">All tasks</label><button id="go">Start</button><button id="stop">STOP</button>
 </div></header>
 <main id="main">
 <section class="wide">
   <h2>Live map</h2>
   <canvas id="map" aria-label="Map of the line seen by the robot"></canvas>
-  <div class="mut" style="font-size:12px">Dark = line seen by the IR sensors. Junction exits: green = driven, orange = not tried yet, red = no line found. S = start, B = box square, D = drop square.</div>
+  <div class="mut" style="font-size:12px">Dark = line seen by the IR sensors. Junction exits: green = driven, orange = not tried yet, red = no line found. S = start, B = box square, D = drop square, x = line end, M = maze entrance.</div>
   <div class="nums"><span>ToF left <b id="t0">-</b></span><span>front <b id="t1">-</b></span><span>right <b id="t2">-</b> mm</span><span>Carrying box <b id="box">-</b></span></div>
   <div class="btns">
     <button data-c="gOpen">Grip open</button><button data-c="gClose">Grip close</button>
@@ -123,7 +124,7 @@ function addParam(p,sec){
   const num=document.createElement('input');num.id=id;
   row.append(lab,num);
   let rng,last=p.v;
-  const show=v=>{last=v;if(sw)num.checked=v>0.5;else{num.value=v;rng.value=v}if(p.k=='lineThr')thr=v};
+  const show=v=>{last=v;if(sw)num.checked=v>0.5;else{num.value=v;rng.value=v}if(p.k=='lineThr')thr=v;if(p.k=='allTasks')$('all').checked=v>0.5};
   const send=async v=>{
     try{
       show(parseFloat(await req('/set?k='+p.k+'&v='+encodeURIComponent(v),1)));
@@ -171,7 +172,10 @@ async function wifi(n,p){
 }
 $('wf').onsubmit=e=>{e.preventDefault();const n=$('wn').value.trim();n?wifi(n,$('wp').value):$('wn').focus()};
 $('wx').onclick=()=>{if(confirm('Forget the saved network?'))wifi('','')};
-$('full').onclick=()=>cmd('full');
+$('all').onchange=async()=>{const e=$('all');
+  try{e.checked=parseFloat(await req('/set?k=allTasks&v='+(e.checked?1:0),1))>0.5;const p=$('p_allTasks');if(p)p.checked=e.checked;
+    note(e.checked?'Start runs every task up to the finish.':'Start stops after placing the box.')}
+  catch(x){e.checked=!e.checked;note('Not changed: '+x.message,1)}};
 $('go').onclick=()=>cmd('start');
 $('stop').onclick=()=>cmd('stop');
 
@@ -211,7 +215,7 @@ function drawMap(){
     for(let i=0;i<n[3].length;i+=2){g.strokeStyle=['#f39c12','#1fa971','#d63a2f'][n[3][i+1]];g.lineWidth=4;
       g.beginPath();g.moveTo(a,b);g.lineTo(a-Math.sin(n[3][i])*18,b-Math.cos(n[3][i])*18);g.stroke()}
     g.fillStyle='#2457a6';g.beginPath();g.arc(a,b,n[0]==1?5:9,0,7);g.fill();
-    g.fillStyle='#fff';g.fillText(['S','','x','D','B'][n[0]],a,b+1)}
+    g.fillStyle='#fff';g.fillText(['S','','x','D','B','M'][n[0]],a,b+1)}
   g.save();g.translate(X(r.y),Y(r.x));g.rotate(-r.th);g.fillStyle='#d6336c';
   g.beginPath();g.moveTo(0,-14);g.lineTo(9,9);g.lineTo(-9,9);g.fill();g.restore();
 }
